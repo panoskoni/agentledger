@@ -1,6 +1,11 @@
 # Changelog
 
 ## vNext
+- Presents the project to the people who evaluate it. ([#19](https://github.com/panoskoni/agentledger/issues/19))
+  - The README opens with what AgentLedger guarantees, the crash demo with its output and the resumed run in the dashboard, what the project demonstrates with links to the tests, and a roadmap of open issues.
+  - The usage of the library, the samples and local development move to `docs/USAGE.md`; the prerequisites, the projects, testing and the conventions to `CONTRIBUTING.md`.
+  - Dependabot skips major versions everywhere, watches the Dockerfile of the portal, and groups the minor and patch updates of its React app.
+  - A release publishes only a tag on `main` or a release branch.
 - Adds a portal where users sign in and follow their refund workflows, and secures the refund agent's API. ([#17](https://github.com/panoskoni/agentledger/issues/17))
   - `AgentLedger.Samples.Portal` serves a React app behind a backend for frontend on Duende BFF 4.3. Users sign in at Duende's public demo IdentityServer with authorization code and PKCE; the tokens stay in a server-side session, kept in PostgreSQL by the compose file, and every call of the app carries `X-CSRF: 1`.
   - The portal forwards `/api/refunds` with the user's access token, and `/api/summary` with a client credentials token of its own client, so the landing page shows the counts before sign-in.
