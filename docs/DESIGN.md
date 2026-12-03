@@ -139,7 +139,7 @@ Together these rules make every step effectively once: a finished step is never 
 - **A public constructor, so callers can throw the exception with codes of their own:** rejected, because a code outside the register would break the promise that every code is documented.
 
 ## 14. Branches, issues and releases
-**Decision:** `develop` is the default branch and `main` holds the releases. Every milestone has an issue; the work happens on `feature/<issue>-Short-Title-Case-Summary` and reaches `develop` through a pull request. A release goes through `release/x.y.z`, is tagged `vx.y.z-rc.N` while it is tested and `vx.y.z` when it ships; every tag publishes its version to nuget.org, a release candidate as a prerelease.
+**Decision:** `develop` is the default branch and `main` holds the releases. Every milestone has an issue; the work happens on `feature/<issue>-Short-Title-Case-Summary` and reaches `develop` through a pull request. A release goes through `release/x.y.z`, is tagged `vx.y.z-rc.N` while it is tested and `vx.y.z` when it ships; every tag publishes its version to nuget.org, a release candidate as a prerelease. The release branch renames `## vNext` in `CHANGELOG.md` to the version, such as `## 0.1.0`, before the first tag, and the release takes its notes from that section and stops when it is missing.
 
 **Alternatives considered:**
 - **Trunk-based development, with short-lived branches straight into `main`:** rejected, because a release is cut from `develop` after a round of testing, and `main` always matches the latest published package.

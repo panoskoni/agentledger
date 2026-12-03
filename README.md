@@ -40,7 +40,7 @@ flowchart LR
 - PowerShell 5.1 or later, or Bash, for the test scripts; the crash demo script runs in PowerShell.
 
 ## Installation
-The packages are on nuget.org from version 0.1.0. The 0.x versions are previews: the API can change between minor versions.
+The packages are published to nuget.org from version 0.1.0 on. A release candidate such as `0.1.0-rc.1` is a prerelease, which `dotnet add package` installs only with `--prerelease`. The 0.x versions are previews: the API can change between minor versions.
 
 ```powershell
 dotnet add package AgentLedger.Hosting
@@ -240,7 +240,7 @@ The script builds the solution and runs every test project. `README.Tests.md` de
 - Never retry a call that is not idempotent; record a timeout as an unknown outcome and check it.
 - Explain every timeout value in a comment.
 - Write commit subjects in the imperative, without a type prefix, and end the body with the issue reference.
-- Update `CHANGELOG.md` in its own commit.
+- Update `CHANGELOG.md` in its own commit, under `## vNext`; the release branch renames that heading to the version, such as `## 0.1.0`, because the release takes its notes from it.
 
 ## Container build
 `compose.yaml` runs the sample with everything it needs: the refund agent on `http://localhost:8080`, the fake payment API on `http://localhost:8081`, PostgreSQL for the journal, and the Aspire dashboard with the traces, metrics and logs of both services on `http://localhost:18888`.
