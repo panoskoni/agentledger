@@ -68,7 +68,7 @@ Together these rules make every step effectively once: a finished step is never 
 - **Keep the run in memory while it waits:** rejected, because an approval can take minutes or days, and a restart in between would lose the run.
 
 ## 7. Storage
-**Decision:** `AgentLedger.EntityFrameworkCore` stores the journal in PostgreSQL, in a dedicated schema with its own migrations. An in-memory store serves tests and local use.
+**Decision:** `AgentLedger.EntityFrameworkCore` stores the journal in PostgreSQL, in a dedicated schema with its own migrations. An in-memory store in `AgentLedger.Core` serves tests and local use; it has no dependency, so it needs no project of its own.
 
 **Alternatives considered:**
 - **SQL Server first:** rejected for the first release, because PostgreSQL runs everywhere free of charge, including the CI containers. The store interface keeps a SQL Server store possible.
@@ -124,10 +124,14 @@ Together these rules make every step effectively once: a finished step is never 
 - **One decision record file per decision:** rejected in favour of this single document, which keeps every decision and its alternatives readable in one place.
 
 ## 13. Errors
-**Decision:** normal outcomes, including an unknown outcome of a tool call, are returned as closed records. Failures are thrown as `AgentLedgerException` with an error code: `AGL`, then `C` for a caller mistake or `S` for an internal failure, then a 4-digit error and a 2-digit variant, for example `AGLC0101-01`. Every code is listed in `ErrorCodes.json`, and `ErrorCodesTests` fails when the source and the register disagree.
+**Decision:** normal outcomes, including an unknown outcome of a tool call, are returned as closed records. Failures are thrown as `AgentLedgerException` with an error code: `AGL`, then `C` for a caller mistake or `S` for an internal failure, then a 4-digit error and a 2-digit variant, for example `AGLC0101-01`.
+- Only the library creates the exception: the type is sealed and its constructor is internal, and a blank code is rejected.
+- Every code, including the `S` codes for internal failures, is a public constant in `ErrorCodes`, so a caller can match on it, log it and quote it to support. Each code is a permanent part of the public API.
+- Every code is listed in `ErrorCodes.json`, and `ErrorCodesTests` fails when the source and the register disagree.
 
 **Alternatives considered:**
 - **One exception type per failure:** rejected, because a code survives serialisation across process boundaries and an exception type does not.
+- **A public constructor, so callers can throw the exception with codes of their own:** rejected, because a code outside the register would break the promise that every code is documented.
 
 ## 14. Branches, issues and releases
 **Decision:** `develop` is the default branch and `main` holds the releases. Every milestone has an issue; the work happens on `feature/<issue>-Short-Title-Case-Summary` and reaches `develop` through a pull request. A release goes through `release/x.y.z`, is tagged `x.y.z-rc.N` while it is tested and `vx.y.z` when it ships.
