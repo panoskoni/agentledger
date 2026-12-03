@@ -42,6 +42,15 @@ jobs:
         with:
           global-json-file: global.json
 
+      # The key changes whenever a project file, the shared build properties or the SDK changes,
+      # which are the only places that pin package versions.
+      - name: Restore the NuGet package cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props', 'global.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
       - name: Build and run the tests with run-tests.sh
         if: runner.os == 'Linux'
         run: bash run-tests.sh ${{ matrix.configuration }}
@@ -50,3 +59,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./run-tests.ps1 -Configuration ${{ matrix.configuration }}
+
+      # Uploaded after a failure too, because the TRX report is where a failing test is explained.
+      - name: Upload the test reports and the coverage
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-results-${{ matrix.os }}-${{ matrix.configuration }}
+          path: TestResults/
+          if-no-files-found: warn

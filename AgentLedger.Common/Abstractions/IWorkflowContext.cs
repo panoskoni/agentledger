@@ -1,0 +1,60 @@
+namespace AgentLedger.Common.Abstractions;
+
+/// <summary>
+/// The journal of one run, as a workflow sees it.
+/// </summary>
+public interface IWorkflowContext
+{
+    /// <summary>
+    /// The id of the run.
+    /// </summary>
+    Guid RunId { get; }
+
+    /// <summary>
+    /// Runs a step, or returns its recorded result when the run already finished it.
+    /// </summary>
+    /// <remarks>
+    /// - The name identifies the step in the journal. A name used again in the same run is
+    ///   recorded as <c>name#2</c>, <c>name#3</c> and so on, so loops need no extra work.
+    /// - On resume, the steps must come in the same order with the same names; otherwise the resume
+    ///   stops with <c>AGLC0201-01</c> and the run stays running, because the code changed after
+    ///   the run started.
+    /// - The result is stored as JSON. A recorded result that no longer fits its type fails with
+    ///   <c>AGLC0202-01</c>; a property that was renamed or removed reads as its default instead.
+    /// - A step whose action throws is recorded as failed and throws
+    ///   <see cref="Exceptions.StepFailedException"/>, on the first attempt and on every replay. A
+    ///   workflow may catch it and go on; one that does not fails with the error of the step.
+    /// - A step whose host stops in the middle may run again on resume. Calls that must not run
+    ///   twice get their own rules with tool safety.
+    /// </remarks>
+    /// <param name="name">The step name; it must not contain <c>#</c> or start with <c>agentledger:</c>.</param>
+    /// <param name="action">The work of the step.</param>
+    /// <param name="cancellationToken">
+    /// Stops the step, in addition to the token of the run, which the action always gets as well.
+    /// Once the token of the run is cancelled the host is stopping: no new step starts, and a step
+    /// that throws meanwhile is not recorded and runs again on resume. A step stopped only by this
+    /// token fails like any other step.
+    /// </param>
+    /// <returns>The result of the step, from the action or from the journal.</returns>
+    Task<TResult> StepAsync<TResult>(string name, Func<CancellationToken, Task<TResult>> action, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs a step without a result, or skips it when the run already finished it.
+    /// </summary>
+    /// <remarks>
+    /// The same rules apply as for <see cref="StepAsync{TResult}"/>.
+    /// </remarks>
+    Task StepAsync(string name, Func<CancellationToken, Task> action, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the current time, recorded as a step, so a resumed run sees the same time as the
+    /// first attempt.
+    /// </summary>
+    Task<DateTimeOffset> GetUtcNowAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns a new version 7 GUID, recorded as a step, so a resumed run sees the same id as the
+    /// first attempt.
+    /// </summary>
+    Task<Guid> NewIdAsync(CancellationToken cancellationToken = default);
+}

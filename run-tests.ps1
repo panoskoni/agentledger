@@ -26,10 +26,13 @@ foreach ($project in Get-ChildItem -Directory -Filter "*Tests") {
   }
 
   $assembly = Join-Path $project.FullName "bin/$Configuration/net10.0/$($project.Name).dll"
+  $resultsDirectory = Join-Path $PSScriptRoot "TestResults/$($project.Name)"
 
   Write-Host "Running $($project.Name)."
   $testedProjects++
-  dotnet $assembly
+  # A TRX report and a Cobertura coverage file per test project go to TestResults, where CI
+  # collects them.
+  dotnet $assembly --results-directory $resultsDirectory --report-trx --coverage --coverage-output-format cobertura --coverage-output "$($project.Name).cobertura.xml"
   if ($LASTEXITCODE -ne 0) {
     $failedProjects += $project.Name
   }

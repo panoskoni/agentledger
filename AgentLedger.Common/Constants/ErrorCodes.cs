@@ -8,7 +8,65 @@ namespace AgentLedger.Common.Constants;
 ///   failure, then a 4-digit error and a 2-digit variant, for example <c>AGLC0101-01</c>.
 /// - A code is added together with the feature that raises it, and the same code is added to
 ///   <c>ErrorCodes.json</c>; a test fails when the two disagree.
+/// - Every code is public and part of the public API, so a caller can match on it, log it and
+///   quote it to support.
 /// </remarks>
 public static class ErrorCodes
 {
+    /// <summary>
+    /// No workflow is registered under the name stored on the run.
+    /// </summary>
+    public const string WorkflowNotRegistered = "AGLC0101-01";
+
+    /// <summary>
+    /// A type registered as a workflow does not implement <c>IWorkflow&lt;TInput, TOutput&gt;</c>
+    /// exactly once.
+    /// </summary>
+    public const string WorkflowTypeInvalid = "AGLC0101-02";
+
+    /// <summary>
+    /// Two registered workflows use the same name, so a run could not tell them apart.
+    /// </summary>
+    public const string WorkflowNameDuplicated = "AGLC0101-03";
+
+    /// <summary>
+    /// The workflow code no longer matches the steps recorded in the journal.
+    /// </summary>
+    public const string JournalMismatch = "AGLC0201-01";
+
+    /// <summary>
+    /// A recorded value, such as a step result or the input of a run, cannot be read as the type
+    /// the code expects now.
+    /// </summary>
+    public const string StepResultUnreadable = "AGLC0202-01";
+
+    /// <summary>
+    /// No run exists with the requested id.
+    /// </summary>
+    public const string RunNotFound = "AGLC0301-01";
+
+    /// <summary>
+    /// The run is executing already, so a second caller would run its next step a second time.
+    /// </summary>
+    public const string RunAlreadyActive = "AGLC0302-01";
+
+    /// <summary>
+    /// Another writer already recorded a step at the same position of the run.
+    /// </summary>
+    public const string StepPositionTaken = "AGLS0101-01";
+
+    /// <summary>
+    /// A step was appended after a position that has no step yet, so the journal would have a gap.
+    /// </summary>
+    public const string StepOutOfOrder = "AGLS0101-02";
+
+    /// <summary>
+    /// The journal holds a step in a state the replay cannot continue from.
+    /// </summary>
+    public const string UnexpectedStepState = "AGLS0102-01";
+
+    /// <summary>
+    /// The journal store failed to write a step or the outcome of a run; the run stays running.
+    /// </summary>
+    public const string JournalWriteFailed = "AGLS0201-01";
 }

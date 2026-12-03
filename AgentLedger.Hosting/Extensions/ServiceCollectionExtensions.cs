@@ -1,3 +1,10 @@
+using AgentLedger.Common.Abstractions;
+using AgentLedger.Common.Exceptions;
+using AgentLedger.Core.Helpers;
+using AgentLedger.Core.Services;
+using AgentLedger.Core.Stores;
+using AgentLedger.Hosting.Models;
+using AgentLedger.Hosting.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -9,7 +16,8 @@ namespace AgentLedger.Hosting.Extensions;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Adds the services every AgentLedger host needs.
+    /// Adds the services every AgentLedger host needs: the clock, the journal store, the workflow
+    /// catalog and the runner.
     /// </summary>
     /// <remarks>
     /// - Registers <see cref="TimeProvider.System"/> only when the host has not registered a
@@ -18,7 +26,10 @@ public static class ServiceCollectionExtensions
     ///   one that gets resolved, because the last registration wins. <c>TryAddSingleton</c> after
     ///   this call is skipped, and <c>IEnumerable&lt;TimeProvider&gt;</c> contains every clock that
     ///   was registered.
-    /// - The journal, the runner and the resumer are added here by later milestones.
+    /// - The journal store is the in-memory store unless the host registered another one first;
+    ///   the in-memory store loses every run when the process ends.
+    /// - Logging comes from the host when it registers it, as a generic host and a web host do;
+    ///   without it the runner logs nothing.
     /// </remarks>
     /// <param name="services">The host's service collection.</param>
     /// <returns>The same service collection, so calls can be chained.</returns>
@@ -27,6 +38,41 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IJournalStore, InMemoryJournalStore>();
+        services.TryAddSingleton<IWorkflowCatalog, ServiceProviderWorkflowCatalog>();
+        services.TryAddSingleton<IWorkflowRunner, WorkflowRunner>();
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registers a workflow, so its runs can be started and resumed by name.
+    /// </summary>
+    /// <remarks>
+    /// - Every resume creates the workflow in a new service scope and disposes the scope when the
+    ///   execution ends, so a workflow can depend on scoped services such as a <c>DbContext</c>.
+    /// - The workflow is registered as a transient service. A class that the host registered before
+    ///   this call keeps its own lifetime; a singleton or scoped workflow would share its fields
+    ///   between runs, so keep workflows transient.
+    /// - The catalog creates every registered workflow once, on first use, to learn its name, and
+    ///   fails with <c>AGLC0101-03</c> when two workflows share a name.
+    /// </remarks>
+    /// <typeparam name="TWorkflow">A class that implements <see cref="IWorkflow{TInput, TOutput}"/>.</typeparam>
+    /// <param name="services">The host's service collection.</param>
+    /// <returns>The same service collection, so calls can be chained.</returns>
+    /// <exception cref="AgentLedgerException">
+    /// <c>AGLC0101-02</c> when <typeparamref name="TWorkflow"/> does not implement
+    /// <see cref="IWorkflow{TInput, TOutput}"/> exactly once.
+    /// </exception>
+    public static IServiceCollection AddAgentLedgerWorkflow<TWorkflow>(this IServiceCollection services)
+        where TWorkflow : class
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        WorkflowTypes.GetWorkflowInterface(typeof(TWorkflow));
+
+        services.TryAddTransient<TWorkflow>();
+        services.AddSingleton(new WorkflowRegistration(typeof(TWorkflow)));
 
         return services;
     }

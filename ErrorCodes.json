@@ -1,4 +1,60 @@
 {
   "format": "AGL, then C for a caller mistake or S for an internal failure, then a 4-digit error and a 2-digit variant, for example AGLC0101-01.",
-  "codes": []
+  "codes": [
+    {
+      "code": "AGLC0101-01",
+      "name": "WorkflowNotRegistered",
+      "description": "No workflow is registered under the name stored on the run. Register the workflow with AddAgentLedgerWorkflow<TWorkflow>() before resuming its runs."
+    },
+    {
+      "code": "AGLC0101-02",
+      "name": "WorkflowTypeInvalid",
+      "description": "A type registered as a workflow does not implement IWorkflow<TInput, TOutput> exactly once. A run stores one input and one output type, so a class that implements the interface twice could be resumed through the wrong one."
+    },
+    {
+      "code": "AGLC0101-03",
+      "name": "WorkflowNameDuplicated",
+      "description": "Two registered workflows use the same name, so a run could not tell them apart."
+    },
+    {
+      "code": "AGLC0201-01",
+      "name": "JournalMismatch",
+      "description": "The workflow code no longer matches the steps recorded in the journal, usually because the code changed while runs were unfinished."
+    },
+    {
+      "code": "AGLC0202-01",
+      "name": "StepResultUnreadable",
+      "description": "A recorded value, such as a step result or the input of a run, cannot be read as the type the code expects now, usually because the type changed while runs were unfinished."
+    },
+    {
+      "code": "AGLC0301-01",
+      "name": "RunNotFound",
+      "description": "No run exists with the requested id."
+    },
+    {
+      "code": "AGLC0302-01",
+      "name": "RunAlreadyActive",
+      "description": "The run is executing in this runner already, so a second caller would run its next step a second time. A run is executed by one caller at a time; wait for the first call to return."
+    },
+    {
+      "code": "AGLS0101-01",
+      "name": "StepPositionTaken",
+      "description": "Another writer already recorded a step at the same position of the run."
+    },
+    {
+      "code": "AGLS0101-02",
+      "name": "StepOutOfOrder",
+      "description": "A step was appended after a position that has no step yet, so the journal would have a gap."
+    },
+    {
+      "code": "AGLS0102-01",
+      "name": "UnexpectedStepState",
+      "description": "The journal holds a step in a state the replay cannot continue from."
+    },
+    {
+      "code": "AGLS0201-01",
+      "name": "JournalWriteFailed",
+      "description": "The journal store failed to write a step or the outcome of a run. The run stays running and can be resumed once the store works again; the inner exception is the error of the store."
+    }
+  ]
 }

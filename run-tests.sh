@@ -24,10 +24,13 @@ for project in *Tests/; do
   fi
 
   assembly="$name/bin/$configuration/net10.0/$name.dll"
+  results_directory="$(pwd)/TestResults/$name"
 
   echo "Running $name."
   tested_projects=$((tested_projects + 1))
-  if ! dotnet "$assembly"; then
+  # A TRX report and a Cobertura coverage file per test project go to TestResults, where CI
+  # collects them.
+  if ! dotnet "$assembly" --results-directory "$results_directory" --report-trx --coverage --coverage-output-format cobertura --coverage-output "$name.cobertura.xml"; then
     failed_projects+=("$name")
   fi
 done

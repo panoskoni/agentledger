@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Shared fakes and workflows for the test projects. It contains no tests, so it is not a test
+       project and the test scripts skip it. -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentLedger.Common\AgentLedger.Common.csproj" />
+  </ItemGroup>
+
+</Project>
