@@ -21,6 +21,11 @@ internal static class JournalSerializer
     /// <summary>
     /// Reads a recorded value as <typeparamref name="T"/>; a missing value reads as the default.
     /// </summary>
+    /// <remarks>
+    /// Only a value that no longer fits the type fails, such as text where a number was recorded.
+    /// System.Text.Json skips properties it does not know and leaves missing ones at their default,
+    /// so a renamed or removed property reads as its default without an error.
+    /// </remarks>
     /// <param name="json">The recorded JSON.</param>
     /// <param name="description">What the value is, for the error message, for example "step 'charge' of run ...".</param>
     public static T Deserialize<T>(string? json, string description)

@@ -16,8 +16,11 @@ public interface IWorkflowContext
     /// <remarks>
     /// - The name identifies the step in the journal. A name used again in the same run is
     ///   recorded as <c>name#2</c>, <c>name#3</c> and so on, so loops need no extra work.
-    /// - On resume, the steps must come in the same order with the same names; otherwise the run
-    ///   fails with <c>AGLC0201-01</c>, because the code changed after the run started.
+    /// - On resume, the steps must come in the same order with the same names; otherwise the resume
+    ///   stops with <c>AGLC0201-01</c> and the run stays running, because the code changed after
+    ///   the run started.
+    /// - The result is stored as JSON. A recorded result that no longer fits its type fails with
+    ///   <c>AGLC0202-01</c>; a property that was renamed or removed reads as its default instead.
     /// - A step whose action throws is recorded as failed and throws
     ///   <see cref="Exceptions.StepFailedException"/>, on the first attempt and on every replay. A
     ///   workflow may catch it and go on; one that does not fails with the error of the step.
