@@ -1,0 +1,122 @@
+# Design
+
+This document records the decisions behind AgentLedger and the alternatives that were rejected. Each section gives the context, the decision and the alternatives considered. A decision changes only through a pull request that updates this document.
+
+## Table of contents
+1. [Purpose](#1-purpose)
+2. [A library and a sample host](#2-a-library-and-a-sample-host)
+3. [Workflows as plain async methods](#3-workflows-as-plain-async-methods)
+4. [Model calls through Microsoft.Extensions.AI](#4-model-calls-through-microsoftextensionsai)
+5. [Tool safety](#5-tool-safety)
+6. [Human approvals](#6-human-approvals)
+7. [Storage](#7-storage)
+8. [Recovery after a crash](#8-recovery-after-a-crash)
+9. [Observability](#9-observability)
+10. [The refund agent sample](#10-the-refund-agent-sample)
+11. [Project layout](#11-project-layout)
+12. [Build, tests and tooling](#12-build-tests-and-tooling)
+13. [Errors](#13-errors)
+14. [Branches, issues and releases](#14-branches-issues-and-releases)
+
+## 1. Purpose
+An agent workflow chains model calls and tool calls, and any of them can fail halfway: a process restarts during a deployment, a tool call times out, a host runs out of memory. Most agent frameworks then either start the run again, which repeats work that already happened (a second refund, a second email), or drop the run. AgentLedger writes each step of a run to a journal before the next step starts, so a run that stops resumes where it stopped and a finished step is never executed twice.
+
+## 2. A library and a sample host
+**Decision:** AgentLedger ships as NuGet packages. `AgentLedger.Samples.RefundAgent` shows them in an ASP.NET Core host.
+
+**Alternatives considered:**
+- **A hosted service with its own API:** rejected, because it forces a deployment model on every user; a library fits into the host a team already runs.
+
+## 3. Workflows as plain async methods
+**Decision:** a workflow is an async C# method. Every side effect runs inside a named step, and the result of the step is written to the journal before the method continues. On resume, the method runs again from the start and every finished step returns its recorded result instead of running. The code between steps must therefore be deterministic: no clock, no random values and no I/O outside a step.
+
+**Alternatives considered:**
+- **A declarative graph of nodes and edges:** rejected, because it needs a second language for control flow that C# already has, and it is harder to read and to debug.
+- **Snapshots of the whole workflow state:** rejected, because the state of a suspended async method cannot be serialised reliably.
+
+## 4. Model calls through Microsoft.Extensions.AI
+**Decision:** model calls go through `IChatClient` from Microsoft.Extensions.AI and are journaled like any other step. A resumed run never sends a prompt again for a step that is already done, so a resume costs nothing for the finished part of the run.
+
+**Alternatives considered:**
+- **Semantic Kernel:** rejected, because it brings its own planning and plugin model, and AgentLedger needs only the call itself.
+- **One provider's SDK:** rejected, because it ties every user to that provider.
+
+## 5. Tool safety
+**Decision:** every tool declares how it behaves on a retry:
+- **Safe to retry:** a read, or a write that the target deduplicates with an idempotency key. It is retried within the step's retry budget.
+- **Never retried:** a write that the target does not deduplicate. A timeout or a 5xx is recorded as an unknown outcome, and the run stops with that status instead of calling the tool again.
+- **Checkable:** a write that is never retried but can be looked up afterwards. A timeout or a 5xx is recorded as an unknown outcome, and the tool's check decides whether the write happened.
+
+**Alternatives considered:**
+- **Retry every failed call:** rejected, because a timeout does not mean the call failed; retrying a payment after a timeout can pay twice.
+- **Never retry anything:** rejected, because a transient failure on a read would stop a run that could have finished.
+
+## 6. Human approvals
+**Decision:** a step can wait for a human approval. The run is stored while it waits, resumes when the approval arrives through the API, and expires after a configured time with an explicit status.
+
+**Alternatives considered:**
+- **Keep the run in memory while it waits:** rejected, because an approval can take minutes or days, and a restart in between would lose the run.
+
+## 7. Storage
+**Decision:** `AgentLedger.EntityFrameworkCore` stores the journal in PostgreSQL, in a dedicated schema with its own migrations. An in-memory store serves tests and local use.
+
+**Alternatives considered:**
+- **SQL Server first:** rejected for the first release, because PostgreSQL runs everywhere free of charge, including the CI containers. The store interface keeps a SQL Server store possible.
+- **An event store or Redis:** rejected, because most teams already operate a relational database, and its transactions are enough.
+
+## 8. Recovery after a crash
+**Decision:** a hosted service in `AgentLedger.Hosting` looks for unfinished runs on a timer and resumes them. A run is claimed with `FOR UPDATE SKIP LOCKED`, so two hosts that share one database never execute the same run at the same time.
+
+**Alternatives considered:**
+- **Resume only when a caller asks:** rejected, because a run that nobody asks about would stay unfinished.
+- **A distributed lock service:** rejected, because the database already provides the lock.
+
+## 9. Observability
+**Decision:** runs, steps, model calls and tool calls produce OpenTelemetry traces and metrics. Model calls follow the OpenTelemetry semantic conventions for generative AI.
+
+**Alternatives considered:**
+- **Logs only:** rejected, because a run spans many calls and possibly several processes, and only a trace shows it as one unit.
+
+## 10. The refund agent sample
+**Decision:** the sample is a refund agent. The model reads the refund request, a tool looks up the order, a human approves refunds above a threshold, and a fake payment API pays the refund and times out at random. The crash demo stops the process in the middle of a run and starts it again; no refund is paid twice.
+
+**Alternatives considered:**
+- **A chat assistant:** rejected, because it has no side effect that hurts when it is repeated, so it cannot show what the journal prevents.
+
+## 11. Project layout
+**Decision:** the projects sit flat at the repository root:
+- `AgentLedger.Common`: the contract. Tool authors and store implementers reference only this project.
+- `AgentLedger.Core`: the engine.
+- `AgentLedger.EntityFrameworkCore`: the PostgreSQL store.
+- `AgentLedger.Hosting`: the registration and the background resumer.
+- `AgentLedger.Samples.RefundAgent`: the sample host.
+- `AgentLedger.Core.Tests`, `AgentLedger.Core.IntegrationTests` and `AgentLedger.CommonTests`: the unit tests, the integration tests and the shared test helpers.
+
+`ProjectDependenciesTests` checks the direction of the references, so a shortcut such as the engine calling ASP.NET Core fails the build pipeline.
+
+**Alternatives considered:**
+- **`src/` and `tests/` folders:** rejected, because the flat layout keeps every project one level deep and the solution file short.
+- **One package:** rejected, because a tool author should not need Entity Framework Core to implement a tool.
+
+## 12. Build, tests and tooling
+**Decision:**
+- **Target:** .NET 10, the current long-term support release.
+- **Nullable reference types:** on, because package users rely on the annotations; public methods still check their arguments.
+- **Options classes:** `public sealed` with `init` properties, because the host configures them.
+- **Package versions:** pinned in each project file; there is no central package management.
+- **Banned symbols:** `BannedSymbols.txt` rejects `Guid.NewGuid()` in favour of `Guid.CreateVersion7()`, and the system clock in favour of `TimeProvider`, so expiry and timeouts can be tested with a fake clock.
+- **Tests:** xUnit v3, NSubstitute and Shouldly; the integration tests start PostgreSQL with Testcontainers. `run-tests.ps1` and `run-tests.sh` run every test project the same way locally and in GitHub Actions.
+
+**Alternatives considered:**
+- **.NET 11:** rejected, because it is a standard-term release.
+- **docker-compose for the test database:** rejected, because Testcontainers starts and removes the database from the test itself, so the scripts need nothing but Docker.
+- **One decision record file per decision:** rejected in favour of this single document, which keeps every decision and its alternatives readable in one place.
+
+## 13. Errors
+**Decision:** normal outcomes, including an unknown outcome of a tool call, are returned as closed records. Failures are thrown as `AgentLedgerException` with an error code: `AGL`, then `C` for a caller mistake or `S` for an internal failure, then a 4-digit error and a 2-digit variant, for example `AGLC0101-01`. Every code is listed in `ErrorCodes.json`, and `ErrorCodesTests` fails when the source and the register disagree.
+
+**Alternatives considered:**
+- **One exception type per failure:** rejected, because a code survives serialisation across process boundaries and an exception type does not.
+
+## 14. Branches, issues and releases
+**Decision:** `develop` is the default branch and `main` holds the releases. Every milestone has an issue; the work happens on `feature/<issue>-Short-Title-Case-Summary` and reaches `develop` through a pull request. A release goes through `release/x.y.z`, is tagged `x.y.z-rc.N` while it is tested and `vx.y.z` when it ships.
