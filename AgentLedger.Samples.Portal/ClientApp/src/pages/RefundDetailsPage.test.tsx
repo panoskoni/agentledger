@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -41,6 +41,44 @@ describe('RefundDetailsPage', () => {
     expect(calls).toBe(2);
     expect(screen.getByText(/^Refunded .+ for order-1001\.$/)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'pay-refund' })).toBeInTheDocument();
+  });
+
+  // A run whose polls start failing keeps its last data, which alone would keep the page polling a
+  // broken backend for ever; a retry that works starts the polling again.
+  it('RefundDetailsPage_GivenAPollThatFails_ShouldStopPollingUntilARetrySucceeds', async () => {
+    // Arrange
+    let calls = 0;
+    let failing = false;
+    server.use(
+      http.get(`/api/refunds/${runId}`, () => {
+        calls += 1;
+        return failing
+          ? new HttpResponse(null, { status: 500 })
+          : HttpResponse.json(runningRun(runId));
+      }),
+    );
+    const { user } = renderAt(`/refunds/${runId}`);
+    expect(await screen.findByText('Running')).toBeInTheDocument();
+    failing = true;
+
+    // Act
+    await vi.advanceTimersByTimeAsync(pollIntervalMs);
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    await vi.advanceTimersByTimeAsync(pollIntervalMs * 5);
+    const callsWhileFailing = calls;
+    failing = false;
+    await user.click(retry);
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    });
+    const callsAfterRetry = calls;
+    await vi.advanceTimersByTimeAsync(pollIntervalMs);
+
+    // Assert
+    expect(callsWhileFailing).toBe(2);
+    await waitFor(() => {
+      expect(calls).toBeGreaterThan(callsAfterRetry);
+    });
   });
 
   // A waiting run shows the question the approver answers and the deadline.

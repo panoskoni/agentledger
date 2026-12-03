@@ -12,7 +12,7 @@ export class HttpError extends Error {
 /** The BFF has no session, or the session's token is no longer accepted. */
 export class UnauthorizedError extends HttpError {
   constructor() {
-    super(401, 'Your session has ended. Sign in again.');
+    super(401, 'Your session has ended. Sign in again to continue.');
     this.name = 'UnauthorizedError';
   }
 }

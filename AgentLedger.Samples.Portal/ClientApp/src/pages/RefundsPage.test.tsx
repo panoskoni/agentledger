@@ -1,7 +1,8 @@
 import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { browser } from '../api/bffClient';
 import { completedRefund, completedRun, waitingRefund } from '../test/fixtures';
 import { renderAt } from '../test/render';
 import { server } from '../test/server';
@@ -80,5 +81,27 @@ describe('RefundsPage', () => {
     // Assert
     expect(screen.getByRole('textbox', { name: /Your request/ })).toBeInvalid();
     expect(posted).toBe(false);
+  });
+
+  // A session that ended while the user typed must not throw away the request they wrote.
+  it('RefundsPage_GivenAnExpiredSessionWhenSending_ShouldKeepTheTextAndOfferTheSignIn', async () => {
+    // Arrange
+    const assign = vi.spyOn(browser, 'assign').mockImplementation(() => undefined);
+    vi.spyOn(browser, 'currentPath').mockReturnValue('/refunds');
+    server.use(http.post('/api/refunds', () => new HttpResponse(null, { status: 401 })));
+    const { user } = renderAt('/refunds');
+    const text = 'Please refund 25 EUR for order-1004, it never arrived.';
+    await user.type(await screen.findByRole('textbox', { name: /Your request/ }), text);
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Send request' }));
+
+    // Assert
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Your session has ended. Sign in again to continue.');
+    expect(assign).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: /Your request/ })).toHaveValue(text);
+    await user.click(within(alert).getByRole('button', { name: 'Sign in' }));
+    expect(assign).toHaveBeenCalledWith('/bff/login?returnUrl=%2Frefunds');
   });
 });

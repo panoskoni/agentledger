@@ -11,8 +11,8 @@ import type {
 } from './types';
 
 /**
- * Calls the refund endpoints that need the user's token. A 401 means the session ended, so the
- * user goes to the sign-in and comes back to the same page.
+ * Calls the refund endpoints that need the user's token. A 401 on a read means the session ended,
+ * so the user goes to the sign-in and comes back to the same page.
  */
 async function requestRefunds<T>(path: string, init?: RequestInit): Promise<T> {
   try {
@@ -24,6 +24,14 @@ async function requestRefunds<T>(path: string, init?: RequestInit): Promise<T> {
 
     throw error;
   }
+}
+
+/**
+ * Sends a change to the refund endpoints. A 401 is thrown without leaving the page, so the form
+ * keeps what the user typed and the error offers the sign-in instead.
+ */
+function sendRefunds<T>(path: string, body: unknown): Promise<T> {
+  return requestJson<T>(`/api/refunds${path}`, { method: 'POST', body: JSON.stringify(body) });
 }
 
 /** Who the refund agent sees behind the session, and whether that caller may approve. */
@@ -44,7 +52,7 @@ export function getRefund(runId: string): Promise<RefundRun> {
 
 /** Files a refund request; the agent works on it in the background. */
 export function createRefund(text: string): Promise<RefundAccepted> {
-  return requestRefunds<RefundAccepted>('', { method: 'POST', body: JSON.stringify({ text }) });
+  return sendRefunds<RefundAccepted>('', { text });
 }
 
 /** The refunds that wait for an approver. */
@@ -55,10 +63,7 @@ export async function listApprovals(limit = 50): Promise<ApprovalItem[]> {
 
 /** Approves or rejects a waiting refund. */
 export function decideApproval(runId: string, decision: ApprovalDecision): Promise<unknown> {
-  return requestRefunds(`/${encodeURIComponent(runId)}/approval`, {
-    method: 'POST',
-    body: JSON.stringify(decision),
-  });
+  return sendRefunds(`/${encodeURIComponent(runId)}/approval`, decision);
 }
 
 /** The public counts; the BFF calls the agent with its own client token, so no sign-in is needed. */

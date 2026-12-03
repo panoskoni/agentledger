@@ -1,7 +1,8 @@
 import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { browser } from '../api/bffClient';
 import { approval, bob } from '../test/fixtures';
 import { renderAt } from '../test/render';
 import { server } from '../test/server';
@@ -77,5 +78,33 @@ describe('ApprovalsPage', () => {
 
     // Assert
     expect(await within(card).findByText('The approval expired.')).toBeInTheDocument();
+  });
+
+  // An approver whose session ended keeps the comment they wrote, and decides again after signing in.
+  it('ApprovalsPage_GivenAnExpiredSessionWhenDeciding_ShouldKeepTheCommentAndOfferTheSignIn', async () => {
+    // Arrange
+    const assign = vi.spyOn(browser, 'assign').mockImplementation(() => undefined);
+    server.use(
+      http.get('/api/refunds/me', () => HttpResponse.json(bob)),
+      http.get('/api/refunds/approvals', () => HttpResponse.json({ items: [approval] })),
+      http.post(
+        `/api/refunds/${approval.runId}/approval`,
+        () => new HttpResponse(null, { status: 401 }),
+      ),
+    );
+    const { user } = renderAt('/approvals');
+    const card = await screen.findByRole('article', { name: approval.text });
+    const comment = within(card).getByRole('textbox', { name: 'Comment (optional)' });
+    await user.type(comment, 'Checked with the customer');
+
+    // Act
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+
+    // Assert
+    const alert = await within(card).findByRole('alert');
+    expect(alert).toHaveTextContent('Your session has ended. Sign in again to continue.');
+    expect(within(alert).getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    expect(assign).not.toHaveBeenCalled();
+    expect(comment).toHaveValue('Checked with the customer');
   });
 });

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 
 import {
   createRefund,
@@ -25,8 +25,17 @@ const queryKeys = {
   approvals: ['approvals'] as const,
 };
 
-/** Polls a run while it runs or waits; a finished run does not change any more. */
-function refetchWhileActive(run: RefundRun | undefined): number | false {
+/**
+ * Polls a run while it runs or waits; a finished run does not change any more. A failed poll
+ * stops the polling, since the data of the last success would keep it going for ever; a refetch
+ * that succeeds again starts it anew.
+ */
+function refetchWhileActive(query: Query<RefundRun>): number | false {
+  if (query.state.status === 'error') {
+    return false;
+  }
+
+  const run = query.state.data;
   return run && isActive(run.status) ? pollIntervalMs : false;
 }
 
@@ -55,7 +64,7 @@ export function useRefund(runId: string) {
   return useQuery({
     queryKey: queryKeys.refund(runId),
     queryFn: () => getRefund(runId),
-    refetchInterval: (query) => refetchWhileActive(query.state.data),
+    refetchInterval: refetchWhileActive,
   });
 }
 

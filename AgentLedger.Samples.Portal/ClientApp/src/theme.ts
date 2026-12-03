@@ -8,6 +8,12 @@ export const theme = createTheme({
   palette: {
     mode: 'light',
     primary: { main: accent },
+    // The status chips are outlined, so the main colour is small text on white or on the page
+    // background; each one reaches 4.5:1 on both. The MUI defaults of warning and info do not.
+    success: { main: '#2e7d32' },
+    error: { main: '#c62828' },
+    warning: { main: '#8a4b00' },
+    info: { main: '#01579b' },
     background: { default: '#f5f7f9', paper: '#ffffff' },
     text: { primary: '#1c2430', secondary: '#526070' },
   },

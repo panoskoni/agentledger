@@ -60,16 +60,30 @@ export function LandingPage() {
           File a refund request and watch the refund agent work through it, step by step.
           AgentLedger keeps a journal of every step, so the agent picks up where it left off.
         </Typography>
-        {session.isSuccess &&
-          (signedIn ? (
-            <Button variant="contained" size="large" component={RouterLink} to="/refunds">
-              Go to my refunds
-            </Button>
-          ) : (
+        {session.isError && !signedIn && (
+          <Alert
+            severity="error"
+            sx={{ mb: 2 }}
+            action={
+              <Button color="inherit" size="small" onClick={() => void session.refetch()}>
+                Try again
+              </Button>
+            }
+          >
+            Your sign-in could not be checked right now.
+          </Alert>
+        )}
+        {signedIn ? (
+          <Button variant="contained" size="large" component={RouterLink} to="/refunds">
+            Go to my refunds
+          </Button>
+        ) : (
+          !session.isPending && (
             <Button variant="contained" size="large" onClick={() => signIn('/refunds')}>
               Sign in
             </Button>
-          ))}
+          )
+        )}
       </Box>
 
       <Box component="section" aria-labelledby="points-title">

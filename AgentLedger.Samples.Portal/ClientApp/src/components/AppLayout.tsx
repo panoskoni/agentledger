@@ -76,14 +76,16 @@ export function AppLayout() {
             </>
           )}
           <Box sx={{ flexGrow: 1 }} />
-          {session.isSuccess &&
-            (user ? (
-              <UserMenu user={user} />
-            ) : (
+          {/* An unreadable sign-in state still offers the sign-in, rather than an empty corner. */}
+          {user ? (
+            <UserMenu user={user} />
+          ) : (
+            !session.isPending && (
               <Button variant="contained" onClick={() => signIn('/refunds')}>
                 Sign in
               </Button>
-            ))}
+            )
+          )}
         </Toolbar>
       </AppBar>
       <Container
