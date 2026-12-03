@@ -52,6 +52,23 @@ public class InMemoryJournalStoreTests
         exception.ErrorCode.ShouldBe(ErrorCodes.RunNotFound);
     }
 
+    // Writers that append at the same moment must still be told apart: the check and the append run
+    // under one lock, so exactly one writer records the step and every other one loses.
+    [Fact]
+    public async Task AppendStepAsync_GivenConcurrentWritersAtOnePosition_ShouldLetExactlyOneWin()
+    {
+        // Arrange
+        const int writerCount = 16;
+        await _sut.CreateRunAsync(CreateRun(), TestToken);
+
+        // Act
+        var results = await Task.WhenAll(Enumerable.Range(0, writerCount).Select(index => Task.Run(() => TryAppendAsync($"writer-{index}"), TestToken)));
+
+        // Assert
+        results.Count(won => won).ShouldBe(1);
+        (await _sut.GetStepsAsync(s_runId, TestToken)).ShouldHaveSingleItem();
+    }
+
     #endregion
 
     #region GetStepsAsync
@@ -111,5 +128,19 @@ public class InMemoryJournalStoreTests
     private static StepRecord CreateStep(int sequence, string name)
     {
         return new StepRecord(s_runId, sequence, name, StepStatus.Completed, "1", Error: null, s_startedAt, s_startedAt);
+    }
+
+    // Appends a step at position 0 and returns whether this writer recorded it.
+    private async Task<bool> TryAppendAsync(string name)
+    {
+        try
+        {
+            await _sut.AppendStepAsync(CreateStep(sequence: 0, name), TestToken);
+            return true;
+        }
+        catch (AgentLedgerException exception) when (exception.ErrorCode == ErrorCodes.StepPositionTaken)
+        {
+            return false;
+        }
     }
 }

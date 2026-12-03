@@ -31,6 +31,42 @@ public class WorkflowContextTests
 
     #region StepAsync
 
+    // A step without a result, such as sending a mail, must be recorded like any other step and
+    // skipped on resume, or the mail goes out twice.
+    [Fact]
+    public async Task StepAsync_GivenAStepWithoutAResult_ShouldRecordItAndSkipItOnResume()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 0);
+        var runId = Guid.Empty;
+        var mailsSent = 0;
+        var workflow = new DelegateWorkflow<int, int>("mailing", async (context, input, token) =>
+        {
+            runId = context.RunId;
+            await context.StepAsync("send-mail", _ =>
+            {
+                mailsSent++;
+                return Task.CompletedTask;
+            }, token);
+            await context.StepAsync("after-the-mail", stepToken =>
+            {
+                crashPlan.CrashIfDue(0, stepToken);
+                return Task.FromResult(true);
+            }, token);
+
+            return input;
+        });
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.StartAsync(workflow, 1, crashPlan.HostStopping));
+
+        // Act
+        var run = await _sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        mailsSent.ShouldBe(1);
+    }
+
     // Loops call the same step name again; every call needs its own place in the journal.
     [Fact]
     public async Task StepAsync_GivenARepeatedName_ShouldNumberTheOccurrences()

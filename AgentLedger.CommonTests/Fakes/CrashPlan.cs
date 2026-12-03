@@ -1,12 +1,14 @@
 namespace AgentLedger.CommonTests.Fakes;
 
 /// <summary>
-/// Stops the host once, right before the body of one step runs, the way a deployment or a crash
-/// stops a run between two steps.
+/// Stops the host once, at the start of the body of one step, the way a deployment stops a run
+/// that is still working.
 /// </summary>
 /// <remarks>
-/// Pass <see cref="HostStopping"/> to the runner; the plan cancels it and throws, so the step is
-/// not recorded and its body does not run.
+/// - Pass <see cref="HostStopping"/> to the runner; the plan cancels it and throws, so the step is
+///   not recorded and the rest of its body does not run.
+/// - The stop is cooperative. A process that dies between the body of a step and its record is
+///   simulated with <see cref="FaultyJournalStore"/> instead, which loses the record.
 /// </remarks>
 public sealed class CrashPlan(int? crashBeforeStep) : IDisposable
 {

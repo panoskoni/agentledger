@@ -26,6 +26,9 @@ public class WorkflowRunnerTests
     // Every call passes the test's token, so a cancelled test run stops quickly.
     private static CancellationToken TestToken => TestContext.Current.CancellationToken;
 
+    // Every step index of a run of the counting workflow, so the crash theory stops at each of them.
+    public static TheoryData<int> StepIndexes => [.. Enumerable.Range(0, StepCount)];
+
     #region StartAsync
 
     // The basic promise: a workflow that finishes leaves a completed run with its output.
@@ -238,15 +241,12 @@ public class WorkflowRunnerTests
 
     #region ResumeAsync
 
-    // The core promise of the library: wherever the host stops between two steps, the resumed run
-    // finishes with the right output, and the body of every step ran exactly once.
+    // The core promise of the library: whichever step the host stops at, before its body runs, the
+    // resumed run finishes with the right output, and the body of every step ran exactly once. A
+    // stop between a body and its record is the case of ResumeAsync_GivenAStepWhoseRecordWasLost.
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    public async Task ResumeAsync_GivenAStopBeforeAnyStep_ShouldRunEveryStepExactlyOnce(int crashBeforeStep)
+    [MemberData(nameof(StepIndexes))]
+    public async Task ResumeAsync_GivenAStopAtTheStartOfEachStep_ShouldRunEveryStepExactlyOnce(int crashBeforeStep)
     {
         // Arrange
         using var crashPlan = new CrashPlan(crashBeforeStep);
@@ -464,6 +464,51 @@ public class WorkflowRunnerTests
         run.Status.ShouldBe(RunStatus.Completed);
         _counter.CountOf(2).ShouldBe(2);
         new[] { 0, 1, 3, 4 }.Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // New code may add steps after the recorded ones. They take positions the journal does not hold
+    // yet, so they run, while the recorded steps are still replayed.
+    [Fact]
+    public async Task ResumeAsync_WhenTheCodeAddedAStepAfterTheRecordedOnes_ShouldRunTheNewStep()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 2);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, async (context, _, token) =>
+        {
+            var first = await context.StepAsync("step-0", _ => Task.FromResult(-1), token);
+            var second = await context.StepAsync("step-1", _ => Task.FromResult(-1), token);
+            var added = await context.StepAsync("added-step", _ => Task.FromResult(10), token);
+
+            return first + second + added;
+        }));
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("13");
+    }
+
+    #endregion
+
+    #region GetRunAsync
+
+    // An unknown id must read as "no run", so a caller can tell it apart from a run that failed.
+    [Fact]
+    public async Task GetRunAsync_GivenAnUnknownRun_ShouldReturnNull()
+    {
+        // Arrange
+        var sut = CreateRunner();
+
+        // Act
+        var run = await sut.GetRunAsync(Guid.CreateVersion7(s_startTime), TestToken);
+
+        // Assert
+        run.ShouldBeNull();
     }
 
     #endregion
