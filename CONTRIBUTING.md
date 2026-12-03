@@ -1,6 +1,6 @@
 # Contributing
 
-How to build and test the repository, how the projects are laid out, and the rules every change follows. [docs/USAGE.md](docs/USAGE.md) covers using the library and running the samples.
+How to build and test the repository, how the projects are laid out, and the rules every change follows. [docs/USAGE.md](docs/USAGE.md) covers using the library and running the samples; [AGENTS.md](AGENTS.md) adds what a coding agent needs on top of this file.
 
 ## Table of contents
 - [Prerequisites](#prerequisites)
