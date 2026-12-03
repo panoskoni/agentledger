@@ -309,12 +309,16 @@ public class WorkflowRunner : IWorkflowRunner
 
         var now = _timeProvider.GetUtcNow();
 
+        // The run is set running before the step gets its decision. A store that fails between the
+        // two writes leaves a running run whose step still waits, so the next resume stores it as
+        // waiting again and the decision can be sent again; the other order would leave a waiting
+        // run whose step has its decision, which no call could move on.
+        var running = run with { Status = RunStatus.Running, WaitUntil = null, UpdatedAt = now };
+        await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(running, lease.FencingToken, CancellationToken.None), $"the state of run {run.RunId}");
+
         // Serialized as the base type, so the stored JSON says which decision it is.
         var decided = waiting with { Status = StepStatus.Completed, ResultJson = JournalSerializer.Serialize<ApprovalDecision>(decision), CompletedAt = now };
         await JournalWriter.WriteAsync(() => _journal.CompleteStepAsync(decided, lease.FencingToken, CancellationToken.None), $"the decision on step '{stepName}' of run {run.RunId}");
-
-        var running = run with { Status = RunStatus.Running, WaitUntil = null, UpdatedAt = now };
-        await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(running, lease.FencingToken, CancellationToken.None), $"the state of run {run.RunId}");
         _logger.LogInformation("{DecidedBy} decided {Decision} on step {StepName} of run {RunId}; the run goes on with its next resume.", decision.DecidedBy, decision.GetType().Name, stepName, run.RunId);
 
         return running;
@@ -346,10 +350,13 @@ public class WorkflowRunner : IWorkflowRunner
                 },
             _ => throw new ArgumentException($"{settlement.GetType().Name} is not a settlement AgentLedger knows.", nameof(settlement))
         };
-        await JournalWriter.WriteAsync(() => _journal.CompleteStepAsync(settled, lease.FencingToken, CancellationToken.None), $"the settlement of step '{stepName}' of run {run.RunId}");
 
+        // The run is set running first, as for a decision: a store that fails between the two
+        // writes leaves a step whose outcome is still unknown, so the next resume stops the run
+        // with the unknown outcome again and the settlement can be sent again.
         var running = run with { Status = RunStatus.Running, Error = null, UpdatedAt = now };
         await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(running, lease.FencingToken, CancellationToken.None), $"the state of run {run.RunId}");
+        await JournalWriter.WriteAsync(() => _journal.CompleteStepAsync(settled, lease.FencingToken, CancellationToken.None), $"the settlement of step '{stepName}' of run {run.RunId}");
         _logger.LogInformation("{SettledBy} settled step {StepName} of run {RunId} as {Settlement}; the run goes on with its next resume.", settlement.SettledBy, stepName, run.RunId, settlement.GetType().Name);
 
         return running;
@@ -412,7 +419,18 @@ public class WorkflowRunner : IWorkflowRunner
 
         if (IsExpired(run))
         {
-            return await ExpireAsync(run, lease.FencingToken);
+            var steps = await _journal.GetStepsAsync(run.RunId, cancellationToken);
+            if (steps.Any(step => step.Status is StepStatus.Waiting or StepStatus.Expired))
+            {
+                return await ExpireAsync(run, lease.FencingToken);
+            }
+
+            // The deadline passed, but no step waits: the approval has its decision, and only the
+            // state of the run was not stored. The run goes on with the decision instead of
+            // expiring under an approval that was decided in time.
+            run = run with { Status = RunStatus.Running, WaitUntil = null, UpdatedAt = _timeProvider.GetUtcNow() };
+            var decidedRun = run;
+            await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(decidedRun, lease.FencingToken, CancellationToken.None), $"the state of run {run.RunId}");
         }
 
         if (run.Status is not RunStatus.Running)

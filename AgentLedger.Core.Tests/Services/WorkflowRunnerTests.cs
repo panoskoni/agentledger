@@ -570,6 +570,30 @@ public class WorkflowRunnerTests
         _counter.CountOf(1).ShouldBe(0);
     }
 
+    // A run that still reads as waiting after its approval got a decision in time, because only the
+    // state of the run was not stored, must go on with the decision instead of expiring.
+    [Fact]
+    public async Task ResumeAsync_GivenAWaitingRunWhoseApprovalWasDecided_ShouldGoOnInsteadOfExpiring()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+        var waiting = (await sut.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull();
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
+        var lease = (await _journal.TryClaimRunAsync(workflow.LastRunId, "repair", _timeProvider.GetUtcNow(), TimeSpan.FromMinutes(1), TestToken)).ShouldNotBeNull();
+        await _journal.UpdateRunAsync(waiting, lease.FencingToken, TestToken);
+        await _journal.ReleaseLeaseAsync(lease, TestToken);
+        _timeProvider.Advance(RefundApprovalWorkflow.ExpiresAfter);
+
+        // Act
+        var run = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("refunded, approved by alice@example.com"));
+        _counter.CountOf(1).ShouldBe(1);
+    }
+
     // An unknown id is a caller mistake and must say so, instead of looking like an empty run.
     [Fact]
     public async Task ResumeAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
@@ -834,6 +858,35 @@ public class WorkflowRunnerTests
         exception.ErrorCode.ShouldBe(ErrorCodes.ApprovalNotWaiting);
     }
 
+    // A store that fails at either write of a decision must not lose the approval: the run waits
+    // again, at once or after the next resume, and the decision can be sent again.
+    [Theory]
+    [InlineData(FailingWrite.Run)]
+    [InlineData(FailingWrite.Step)]
+    public async Task DecideAsync_WhenTheStoreFailsToRecordTheDecision_ShouldLetTheDecisionBeSentAgain(FailingWrite failingWrite)
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var faultyJournal = new FaultyJournalStore(_journal);
+        FailNextWrite(faultyJournal, failingWrite, RefundApprovalWorkflow.ApprovalName);
+        var sut = CreateRunner(faultyJournal);
+        var approval = new ApprovalDecision.Approved { DecidedBy = "alice@example.com" };
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, approval, TestToken));
+
+        // Act
+        var waitingAgain = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, approval, TestToken);
+        var run = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        waitingAgain.Status.ShouldBe(RunStatus.Waiting);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("refunded, approved by alice@example.com"));
+        _counter.CountOf(0).ShouldBe(1);
+        _counter.CountOf(1).ShouldBe(1);
+    }
+
     #endregion
 
     #region SettleOutcomeAsync
@@ -908,6 +961,35 @@ public class WorkflowRunnerTests
         exception.ErrorCode.ShouldBe(ErrorCodes.OutcomeNotUnknown);
     }
 
+    // A store that fails at either write of a settlement must not strand the run: its outcome is
+    // unknown again, at once or after the next resume, and the settlement can be sent again.
+    [Theory]
+    [InlineData(FailingWrite.Run)]
+    [InlineData(FailingWrite.Step)]
+    public async Task SettleOutcomeAsync_WhenTheStoreFailsToRecordTheSettlement_ShouldLetTheSettlementBeSentAgain(FailingWrite failingWrite)
+    {
+        // Arrange
+        var (tool, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var charge = tool.Charges.ShouldHaveSingleItem();
+        var faultyJournal = new FaultyJournalStore(_journal);
+        FailNextWrite(faultyJournal, failingWrite, FakePaymentTool.ToolName);
+        var sut = CreateRunner(faultyJournal);
+        var settlement = new OutcomeSettlement<PaymentReceipt>.TookEffect { SettledBy = "alice@example.com", Output = charge };
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, settlement, TestToken));
+
+        // Act
+        var unknownAgain = await sut.ResumeAsync(runId, TestToken);
+        await sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, settlement, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        unknownAgain.Status.ShouldBe(RunStatus.OutcomeUnknown);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize(charge));
+        tool.Calls.ShouldHaveSingleItem();
+    }
+
     #endregion
 
     #region GetRunAsync
@@ -927,6 +1009,27 @@ public class WorkflowRunnerTests
     }
 
     #endregion
+
+    /// <summary>
+    /// Which of the two writes of a decision or a settlement the store fails.
+    /// </summary>
+    public enum FailingWrite
+    {
+        Run,
+        Step
+    }
+
+    private static void FailNextWrite(FaultyJournalStore journal, FailingWrite failingWrite, string stepName)
+    {
+        if (failingWrite is FailingWrite.Run)
+        {
+            journal.FailNextUpdateTo(RunStatus.Running);
+        }
+        else
+        {
+            journal.FailNextCompletionOf(stepName);
+        }
+    }
 
     private WorkflowRunner CreateRunner(IJournalStore? journal = null)
     {
