@@ -8,6 +8,12 @@ namespace AgentLedger.Common.Abstractions;
 public interface IWorkflowCatalog
 {
     /// <summary>
+    /// Returns the class registered under <paramref name="name"/>, or <c>null</c> when no workflow
+    /// has the name.
+    /// </summary>
+    Task<Type?> FindWorkflowTypeAsync(string name, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Creates the workflow registered under <paramref name="name"/> for one execution of a run, or
     /// returns <c>null</c> when no workflow has the name.
     /// </summary>

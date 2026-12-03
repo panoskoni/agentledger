@@ -172,7 +172,9 @@ public class ServiceCollectionExtensionsTests
 
         // Assert
         await using var provider = services.BuildServiceProvider();
-        await using var workflowScope = (await provider.GetRequiredService<IWorkflowCatalog>().CreateWorkflowScopeAsync(CountingWorkflow.WorkflowName, TestToken)).ShouldNotBeNull();
+        var catalog = provider.GetRequiredService<IWorkflowCatalog>();
+        (await catalog.FindWorkflowTypeAsync(CountingWorkflow.WorkflowName, TestToken)).ShouldBe(typeof(CountingWorkflow));
+        await using var workflowScope = (await catalog.CreateWorkflowScopeAsync(CountingWorkflow.WorkflowName, TestToken)).ShouldNotBeNull();
         workflowScope.Workflow.ShouldBeOfType<CountingWorkflow>();
     }
 

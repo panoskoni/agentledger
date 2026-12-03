@@ -45,6 +45,7 @@ public class WorkflowContextTests
 
             return input;
         });
+        _catalog.Add(workflow);
 
         // Act
         var runId = await _sut.StartAsync(workflow, 3, TestToken);
@@ -63,6 +64,7 @@ public class WorkflowContextTests
         // Arrange
         var workflow = new DelegateWorkflow<int, int>("reserved", async (context, _, token) =>
             await context.StepAsync(name, _ => Task.FromResult(1), token));
+        _catalog.Add(workflow);
 
         // Act
         var runId = await _sut.StartAsync(workflow, 1, TestToken);
@@ -88,6 +90,7 @@ public class WorkflowContextTests
 
             return await first + await second;
         });
+        _catalog.Add(workflow);
 
         // Act
         var runId = await _sut.StartAsync(workflow, 1, TestToken);

@@ -21,6 +21,11 @@ public sealed class DictionaryWorkflowCatalog : IWorkflowCatalog
         return this;
     }
 
+    public Task<Type?> FindWorkflowTypeAsync(string name, CancellationToken cancellationToken = default)
+    {
+        return Task.FromResult(_workflows.GetValueOrDefault(name)?.GetType());
+    }
+
     public Task<WorkflowScope?> CreateWorkflowScopeAsync(string name, CancellationToken cancellationToken = default)
     {
         return Task.FromResult(_workflows.TryGetValue(name, out var workflow) ? new WorkflowScope(workflow) : null);

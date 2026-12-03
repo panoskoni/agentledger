@@ -32,6 +32,20 @@ public class WorkflowRunner(
     public async Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workflow);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflow.Name);
+
+        // A run is resumed by the class the catalog finds under its name, so a workflow that the
+        // catalog does not know, or knows as another class, is not started: its run could never be
+        // resumed, or would be resumed by other code with an input of another type.
+        var registeredType = await catalog.FindWorkflowTypeAsync(workflow.Name, cancellationToken);
+        if (registeredType != workflow.GetType())
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.WorkflowNotRegistered,
+                registeredType is null
+                    ? $"No workflow is registered under the name '{workflow.Name}', so a run of {workflow.GetType().Name} could not be resumed; register it before starting runs."
+                    : $"The name '{workflow.Name}' is registered for {registeredType.Name}, not {workflow.GetType().Name}, so a run of it would be resumed by another class.");
+        }
 
         var now = timeProvider.GetUtcNow();
         var run = new WorkflowRun(

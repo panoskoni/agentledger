@@ -23,12 +23,19 @@ internal sealed class ServiceProviderWorkflowCatalog(
 {
     private readonly Lazy<Task<Dictionary<string, Type>>> _typesByName = new(() => MapTypesByNameAsync(scopeFactory, registrations));
 
-    public async Task<WorkflowScope?> CreateWorkflowScopeAsync(string name, CancellationToken cancellationToken = default)
+    public async Task<Type?> FindWorkflowTypeAsync(string name, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
         var typesByName = await _typesByName.Value;
-        if (!typesByName.TryGetValue(name, out var workflowType))
+
+        return typesByName.GetValueOrDefault(name);
+    }
+
+    public async Task<WorkflowScope?> CreateWorkflowScopeAsync(string name, CancellationToken cancellationToken = default)
+    {
+        var workflowType = await FindWorkflowTypeAsync(name, cancellationToken);
+        if (workflowType is null)
         {
             return null;
         }

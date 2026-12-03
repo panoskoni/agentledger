@@ -17,6 +17,11 @@ public interface IWorkflowRunner
     /// Starts a run of a workflow and executes it until it completes, fails or its host stops.
     /// </summary>
     /// <remarks>
+    /// - The workflow runs inline: the call returns once the run completes, fails or its host
+    ///   stops, and only then with the id of the run.
+    /// - The catalog must know the workflow under its name, as the same class; otherwise
+    ///   <c>AGLC0101-01</c> is thrown before anything is stored, because the run could never be
+    ///   resumed.
     /// - A workflow that fails is a normal outcome: the run is stored as failed and its id is
     ///   returned.
     /// - When <paramref name="cancellationToken"/> stops the run, the run stays running and an

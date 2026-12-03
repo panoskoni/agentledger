@@ -34,6 +34,7 @@ public class WorkflowRunnerTests
     {
         // Arrange
         var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
         var sut = CreateRunner();
 
         // Act
@@ -55,6 +56,7 @@ public class WorkflowRunnerTests
         // Arrange
         var workflow = new DelegateWorkflow<int, int>("failing", async (context, _, token) =>
             await context.StepAsync<int>("charge", _ => throw new InvalidOperationException("The card was declined."), token));
+        _catalog.Add(workflow);
         var sut = CreateRunner();
 
         // Act
@@ -75,6 +77,7 @@ public class WorkflowRunnerTests
         // Arrange
         using var crashPlan = new CrashPlan(crashBeforeStep: 2);
         var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
         var sut = CreateRunner();
 
         // Act
@@ -107,6 +110,7 @@ public class WorkflowRunnerTests
             // The action ignores its token, so only the check before the step can stop it.
             return await context.StepAsync("second", _ => Task.FromResult(++secondStepRuns), token);
         });
+        _catalog.Add(workflow);
         var sut = CreateRunner();
 
         // Act
@@ -135,6 +139,7 @@ public class WorkflowRunnerTests
                 throw new IOException("The socket was closed.");
             }, token);
         });
+        _catalog.Add(workflow);
         var sut = CreateRunner();
 
         // Act
@@ -143,6 +148,48 @@ public class WorkflowRunnerTests
         // Assert
         (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
+    // A run that no host can find again could never be resumed, so it must not even start.
+    [Fact]
+    public async Task StartAsync_GivenAnUnregisteredWorkflow_ShouldThrowWorkflowNotRegisteredBeforeRunningIt()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, StepCount, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+    }
+
+    // A name registered for another class would resume the run with other code, and with an input
+    // of another type.
+    [Fact]
+    public async Task StartAsync_GivenANameRegisteredForAnotherClass_ShouldThrowWorkflowNotRegistered()
+    {
+        // Arrange
+        _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, (_, input, _) => Task.FromResult(input)));
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, StepCount, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+    }
+
+    // The name is the only way back to the workflow of a run, so an empty name is a caller mistake.
+    [Fact]
+    public async Task StartAsync_GivenAWorkflowWithoutAName_ShouldThrowArgumentException()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<int, int>(" ", (_, input, _) => Task.FromResult(input));
+        var sut = CreateRunner();
+
+        // Act & Assert
+        await Should.ThrowAsync<ArgumentException>(() => sut.StartAsync(workflow, 1, TestToken));
     }
 
     // A store that fails for a moment is not a failure of the workflow: the run must stay
@@ -154,6 +201,7 @@ public class WorkflowRunnerTests
         var journal = new FaultyJournalStore(_journal);
         journal.FailNextUpdateTo(RunStatus.Completed);
         var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
         var sut = CreateRunner(journal);
 
         // Act & Assert
@@ -176,6 +224,7 @@ public class WorkflowRunnerTests
             runId = context.RunId;
             return await context.StepAsync<int>("charge", _ => throw new InvalidOperationException("The card was declined."), token);
         });
+        _catalog.Add(workflow);
         var sut = CreateRunner(journal);
 
         // Act & Assert
@@ -303,6 +352,7 @@ public class WorkflowRunnerTests
         // Arrange
         using var crashPlan = new CrashPlan(crashBeforeStep: 1);
         var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
         await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
         var emptyCatalog = Substitute.For<IWorkflowCatalog>();
         var sut = new WorkflowRunner(_journal, emptyCatalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
@@ -321,6 +371,7 @@ public class WorkflowRunnerTests
         // Arrange
         using var crashPlan = new CrashPlan(crashBeforeStep: 2);
         var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
         await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
         _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, async (context, _, token) =>
             await context.StepAsync("renamed-step", _ => Task.FromResult(1), token)));
@@ -339,6 +390,7 @@ public class WorkflowRunnerTests
         // Arrange
         using var crashPlan = new CrashPlan(crashBeforeStep: 3);
         var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
         await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
         _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, async (context, _, token) =>
             await context.StepAsync("step-0", _ => Task.FromResult(1), token)));
