@@ -48,15 +48,15 @@ public class WorkflowRunner(
         }
 
         var now = timeProvider.GetUtcNow();
-        var run = new WorkflowRun(
-            RunId: Guid.CreateVersion7(now),
-            WorkflowName: workflow.Name,
-            InputJson: JournalSerializer.Serialize(input),
-            Status: RunStatus.Running,
-            OutputJson: null,
-            Error: null,
-            CreatedAt: now,
-            UpdatedAt: now);
+        var run = new WorkflowRun
+        {
+            RunId = Guid.CreateVersion7(now),
+            WorkflowName = workflow.Name,
+            InputJson = JournalSerializer.Serialize(input),
+            Status = RunStatus.Running,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
 
         // Claimed before the run is stored, so no caller can resume it before this one executes it.
         Claim(run.RunId);

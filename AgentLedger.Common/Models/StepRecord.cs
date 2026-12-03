@@ -3,20 +3,49 @@ namespace AgentLedger.Common.Models;
 /// <summary>
 /// One step of a run, as the journal keeps it.
 /// </summary>
-/// <param name="RunId">The run the step belongs to.</param>
-/// <param name="Sequence">The position of the step in the run, starting at 0.</param>
-/// <param name="Name">The step name, with <c>#n</c> appended for the n-th repeat of a name.</param>
-/// <param name="Status">The state of the step.</param>
-/// <param name="ResultJson">The step result as JSON, once the step completed; <c>null</c> for a step without a result.</param>
-/// <param name="Error">The error, once the step failed.</param>
-/// <param name="StartedAt">The time the step started.</param>
-/// <param name="CompletedAt">The time the step completed or failed.</param>
-public sealed record StepRecord(
-    Guid RunId,
-    int Sequence,
-    string Name,
-    StepStatus Status,
-    string? ResultJson,
-    RecordedError? Error,
-    DateTimeOffset StartedAt,
-    DateTimeOffset? CompletedAt);
+/// <remarks>
+/// The properties are set with <c>init</c>, and the ones every step has are required, so a field
+/// added later does not break the code that creates steps.
+/// </remarks>
+public sealed record StepRecord
+{
+    /// <summary>
+    /// The run the step belongs to.
+    /// </summary>
+    public required Guid RunId { get; init; }
+
+    /// <summary>
+    /// The position of the step in the run, starting at 0.
+    /// </summary>
+    public required int Sequence { get; init; }
+
+    /// <summary>
+    /// The step name, with <c>#n</c> appended for the n-th repeat of a name.
+    /// </summary>
+    public required string Name { get; init; }
+
+    /// <summary>
+    /// The state of the step.
+    /// </summary>
+    public required StepStatus Status { get; init; }
+
+    /// <summary>
+    /// The step result as JSON, once the step completed; <c>null</c> for a step without a result.
+    /// </summary>
+    public string? ResultJson { get; init; }
+
+    /// <summary>
+    /// The error, once the step failed or its outcome became unknown.
+    /// </summary>
+    public RecordedError? Error { get; init; }
+
+    /// <summary>
+    /// The time the step started.
+    /// </summary>
+    public required DateTimeOffset StartedAt { get; init; }
+
+    /// <summary>
+    /// The time the step completed, failed or got its outcome.
+    /// </summary>
+    public DateTimeOffset? CompletedAt { get; init; }
+}

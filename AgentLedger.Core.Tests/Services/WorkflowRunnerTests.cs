@@ -336,7 +336,7 @@ public class WorkflowRunnerTests
     {
         // Arrange
         var runId = Guid.CreateVersion7(s_startTime);
-        await _journal.CreateRunAsync(new WorkflowRun(runId, CountingWorkflow.WorkflowName, "\"five\"", RunStatus.Running, OutputJson: null, Error: null, s_startTime, s_startTime), TestToken);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = CountingWorkflow.WorkflowName, InputJson = "\"five\"", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, TestToken);
         _catalog.Add(new CountingWorkflow(_counter, CrashPlan.Never));
 
         // Act & Assert
@@ -408,8 +408,8 @@ public class WorkflowRunnerTests
         // Arrange
         var runId = Guid.CreateVersion7(s_startTime);
         var recordedError = new RecordedError("Example.PaymentDeclinedException", "The card was declined.");
-        await _journal.CreateRunAsync(new WorkflowRun(runId, "charging", "1", RunStatus.Running, OutputJson: null, Error: null, s_startTime, s_startTime), TestToken);
-        await _journal.AppendStepAsync(new StepRecord(runId, 0, "charge", StepStatus.Failed, ResultJson: null, recordedError, s_startTime, s_startTime), TestToken);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "charging", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, TestToken);
+        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "charge", Status = StepStatus.Failed, Error = recordedError, StartedAt = s_startTime, CompletedAt = s_startTime }, TestToken);
         var calls = 0;
         _catalog.Add(new DelegateWorkflow<int, int>("charging", async (context, _, token) =>
             await context.StepAsync("charge", _ => Task.FromResult(++calls), token)));

@@ -210,7 +210,7 @@ public class ServiceCollectionExtensionsTests
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
         var runId = Guid.CreateVersion7(s_startTime);
         await provider.GetRequiredService<IJournalStore>().CreateRunAsync(
-            new WorkflowRun(runId, ScopedWorkflow.WorkflowName, "1", RunStatus.Running, OutputJson: null, Error: null, s_startTime, s_startTime),
+            new WorkflowRun { RunId = runId, WorkflowName = ScopedWorkflow.WorkflowName, InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime },
             TestToken);
 
         // Act

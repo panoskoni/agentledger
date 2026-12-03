@@ -244,8 +244,8 @@ public class WorkflowContextTests
     {
         // Arrange
         var runId = Guid.CreateVersion7(s_startTime);
-        await _journal.CreateRunAsync(new WorkflowRun(runId, "typed", "1", RunStatus.Running, OutputJson: null, Error: null, s_startTime, s_startTime), TestToken);
-        await _journal.AppendStepAsync(new StepRecord(runId, 0, "look-up-order", StepStatus.Completed, "\"ORDER-1\"", Error: null, s_startTime, s_startTime), TestToken);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "typed", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, TestToken);
+        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "look-up-order", Status = StepStatus.Completed, ResultJson = "\"ORDER-1\"", StartedAt = s_startTime, CompletedAt = s_startTime }, TestToken);
         _catalog.Add(new DelegateWorkflow<int, int>("typed", async (context, _, token) =>
             await context.StepAsync("look-up-order", _ => Task.FromResult(42), token)));
 

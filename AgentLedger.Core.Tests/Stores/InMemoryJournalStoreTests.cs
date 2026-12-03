@@ -182,17 +182,17 @@ public class InMemoryJournalStoreTests
 
     private static WorkflowRun CreateRun()
     {
-        return new WorkflowRun(s_runId, "counting", "3", RunStatus.Running, OutputJson: null, Error: null, s_startedAt, s_startedAt);
+        return new WorkflowRun { RunId = s_runId, WorkflowName = "counting", InputJson = "3", Status = RunStatus.Running, CreatedAt = s_startedAt, UpdatedAt = s_startedAt };
     }
 
     private static StepRecord CreateStep(int sequence, string name)
     {
-        return new StepRecord(s_runId, sequence, name, StepStatus.Completed, "1", Error: null, s_startedAt, s_startedAt);
+        return new StepRecord { RunId = s_runId, Sequence = sequence, Name = name, Status = StepStatus.Completed, ResultJson = "1", StartedAt = s_startedAt, CompletedAt = s_startedAt };
     }
 
     private static StepRecord CreateStartedStep(int sequence, string name)
     {
-        return new StepRecord(s_runId, sequence, name, StepStatus.Started, ResultJson: null, Error: null, s_startedAt, CompletedAt: null);
+        return new StepRecord { RunId = s_runId, Sequence = sequence, Name = name, Status = StepStatus.Started, StartedAt = s_startedAt };
     }
 
     // Appends a step at position 0 and returns whether this writer recorded it.
