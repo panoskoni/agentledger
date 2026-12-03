@@ -1,0 +1,92 @@
+import { screen } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { pollIntervalMs } from '../hooks/queries';
+import { completedRun, runningRun } from '../test/fixtures';
+import { renderAt } from '../test/render';
+import { server } from '../test/server';
+
+const runId = '0193a1b2-0000-7000-8000-000000000001';
+
+describe('RefundDetailsPage', () => {
+  beforeEach(() => {
+    // The clock moves on its own too, so the queries and the waits of the tests still run.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The page follows a running refund to its end, then stops asking: a finished run never changes.
+  it('RefundDetailsPage_GivenARunThatCompletes_ShouldStopPollingOnceItIsDone', async () => {
+    // Arrange
+    let calls = 0;
+    server.use(
+      http.get(`/api/refunds/${runId}`, () => {
+        calls += 1;
+        return HttpResponse.json(calls === 1 ? runningRun(runId) : completedRun(runId));
+      }),
+    );
+
+    // Act
+    renderAt(`/refunds/${runId}`);
+    expect(await screen.findByText('Running')).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(pollIntervalMs);
+    expect(await screen.findByText('Completed')).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(pollIntervalMs * 5);
+
+    // Assert
+    expect(calls).toBe(2);
+    expect(screen.getByText(/^Refunded .+ for order-1001\.$/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'pay-refund' })).toBeInTheDocument();
+  });
+
+  // A waiting run shows the question the approver answers and the deadline.
+  it('RefundDetailsPage_GivenAWaitingRun_ShouldShowTheApprovalQuestion', async () => {
+    // Arrange
+    server.use(
+      http.get(`/api/refunds/${runId}`, () =>
+        HttpResponse.json({
+          ...runningRun(runId),
+          status: 'Waiting',
+          waitUntil: '2026-12-04T10:00:00Z',
+          steps: [
+            ...runningRun(runId).steps,
+            {
+              sequence: 2,
+              name: 'approve-refund',
+              status: 'Waiting',
+              request: 'Refund 450 EUR for order-1003.',
+              waitUntil: '2026-12-04T10:00:00Z',
+              startedAt: '2026-12-03T09:00:02Z',
+            },
+          ],
+        }),
+      ),
+    );
+
+    // Act
+    renderAt(`/refunds/${runId}`);
+
+    // Assert
+    expect(await screen.findByText('Refund 450 EUR for order-1003.')).toBeInTheDocument();
+    expect(screen.getByText('Waiting for approval')).toBeInTheDocument();
+    expect(screen.getByText('Approval deadline')).toBeInTheDocument();
+  });
+
+  // The agent answers 404 for a run of someone else, and the page must not hint that it exists.
+  it('RefundDetailsPage_GivenAForeignRun_ShouldSayItIsNotFound', async () => {
+    // Arrange
+    server.use(http.get(`/api/refunds/${runId}`, () => new HttpResponse(null, { status: 404 })));
+
+    // Act
+    renderAt(`/refunds/${runId}`);
+
+    // Assert
+    expect(
+      await screen.findByText('This refund does not exist, or it is not one of yours.'),
+    ).toBeInTheDocument();
+  });
+});

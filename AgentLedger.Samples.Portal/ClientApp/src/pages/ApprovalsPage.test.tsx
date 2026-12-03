@@ -1,0 +1,81 @@
+import { screen, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it } from 'vitest';
+
+import { approval, bob } from '../test/fixtures';
+import { renderAt } from '../test/render';
+import { server } from '../test/server';
+
+describe('ApprovalsPage', () => {
+  // Only the agent decides who approves; the page must not offer decisions to anyone else.
+  it('ApprovalsPage_GivenACallerWhoCannotApprove_ShouldShowNoRefunds', async () => {
+    // Arrange
+    let listed = false;
+    server.use(
+      http.get('/api/refunds/approvals', () => {
+        listed = true;
+        return HttpResponse.json({ items: [approval] });
+      }),
+    );
+
+    // Act
+    renderAt('/approvals');
+
+    // Assert
+    expect(
+      await screen.findByText('Only approvers can see the refunds that wait for an approval.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(listed).toBe(false);
+  });
+
+  // An approver sees the question and the deadline, and the decision goes out with the comment.
+  it('ApprovalsPage_WhenAnApproverApproves_ShouldSendTheDecisionWithTheComment', async () => {
+    // Arrange
+    let decision: unknown;
+    let waiting = [approval];
+    server.use(
+      http.get('/api/refunds/me', () => HttpResponse.json(bob)),
+      http.get('/api/refunds/approvals', () => HttpResponse.json({ items: waiting })),
+      http.post(`/api/refunds/${approval.runId}/approval`, async ({ request }) => {
+        decision = await request.json();
+        waiting = [];
+        return HttpResponse.json({ runId: approval.runId });
+      }),
+    );
+    const { user } = renderAt('/approvals');
+    const card = await screen.findByRole('article', { name: approval.text });
+
+    // Act
+    await user.type(within(card).getByRole('textbox', { name: 'Comment (optional)' }), 'Fine');
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+
+    // Assert
+    expect(await screen.findByText('The refund was approved.')).toBeInTheDocument();
+    expect(decision).toEqual({ approved: true, comment: 'Fine' });
+    expect(await screen.findByText('No refund is waiting for an approval.')).toBeInTheDocument();
+  });
+
+  // A decision that came too late shows why it was refused, and the card stays for another look.
+  it('ApprovalsPage_GivenAnExpiredApproval_ShouldShowWhyTheDecisionFailed', async () => {
+    // Arrange
+    server.use(
+      http.get('/api/refunds/me', () => HttpResponse.json(bob)),
+      http.get('/api/refunds/approvals', () => HttpResponse.json({ items: [approval] })),
+      http.post(`/api/refunds/${approval.runId}/approval`, () =>
+        HttpResponse.json(
+          { title: 'Gone', detail: 'The approval expired.' },
+          { status: 410, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    );
+    const { user } = renderAt('/approvals');
+    const card = await screen.findByRole('article', { name: approval.text });
+
+    // Act
+    await user.click(within(card).getByRole('button', { name: 'Reject' }));
+
+    // Assert
+    expect(await within(card).findByText('The approval expired.')).toBeInTheDocument();
+  });
+});
