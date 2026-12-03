@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Without the banner of the first run, a dotnet command prints only what it was asked for.
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
 jobs:
   test:
     name: Test in Release
@@ -59,15 +64,36 @@ jobs:
 
       # The notes are the section of the version in the changelog, which a release candidate shares
       # with its release; the release branch renames "## vNext" to the version. Read first, so a
-      # missing section stops the release before anything is published.
+      # section that is missing, or holds no text, stops the release before anything is published.
       - name: Read the release notes from the changelog
         run: |
           version="${GITHUB_REF_NAME#v}"
           awk -v heading="## ${version%%-*}" '$0 == heading { found = 1; next } /^## / && found { exit } found { print }' CHANGELOG.md > release-notes.md
-          if [[ ! -s release-notes.md ]]; then
-            echo "::error::CHANGELOG.md has no section '## ${version%%-*}'; rename '## vNext' on the release branch."
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no section '## ${version%%-*}', or it holds no text; rename '## vNext' on the release branch."
             exit 1
           fi
+
+      # The public API is compared with the packages of the release that AgentLedgerApiBaseline in
+      # Directory.Build.props names; the pack finds them in artifacts/baseline, which the upload
+      # below leaves out, because it takes only the packages directly in artifacts. A library without
+      # its package there would pack without the comparison, so a missing one fails the step.
+      - name: Download the packages of the baseline release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          baseline="$(dotnet msbuild AgentLedger.Common/AgentLedger.Common.csproj -getProperty:AgentLedgerApiBaseline)"
+          if [[ ! "$baseline" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::AgentLedgerApiBaseline is not a released version: '$baseline'."
+            exit 1
+          fi
+          gh release download "v$baseline" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --dir artifacts/baseline
+          for project in AgentLedger.Common AgentLedger.Core AgentLedger.Hosting AgentLedger.EntityFrameworkCore; do
+            if [[ ! -f "artifacts/baseline/$project.$baseline.nupkg" ]]; then
+              echo "::error::Release v$baseline has no $project.$baseline.nupkg to compare the public API with."
+              exit 1
+            fi
+          done
 
       # The version is the tag without its "v"; the libraries are packed by name, because the web
       # samples are not packages.
@@ -79,10 +105,11 @@ jobs:
           done
 
       # A version with a suffix is a prerelease. The release is created without files and the
-      # packages are uploaded after it, because gh keeps a release with files a draft until every
-      # upload succeeded, and a run again would not find that draft. A run again after a failure
-      # uploads only the packages the release is missing, so a package that a host may have
-      # restored already is never replaced by another build of the same version.
+      # packages are uploaded after it: created with files, gh keeps the release a draft until every
+      # upload succeeded, so an upload that failed would leave the packages in a draft that nothing
+      # publishes. A run again after a failure finds the published release and uploads only the
+      # packages it is missing, so a package that a host may have restored already is never
+      # replaced by another build of the same version.
       - name: Publish the packages in the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,6 +1,9 @@
 # Changelog
 
 ## vNext
+- Tightens the release checks after 0.1.0. ([#5](https://github.com/panoskoni/agentledger/issues/5))
+  - A release stops when the changelog section of its version is missing or holds no text, so an empty `## vNext` renamed on a release branch no longer publishes a release without notes.
+  - Packing compares the public API of each package with the same package of 0.1.0, which CI and the release download from its GitHub release; a deliberate break goes into a `CompatibilitySuppressions.xml` of its project.
 
 ## 0.1.0
 - Adds tracing and metrics, the refund agent sample with a crash demo, and the packages of release 0.1.0. ([#5](https://github.com/panoskoni/agentledger/issues/5))
