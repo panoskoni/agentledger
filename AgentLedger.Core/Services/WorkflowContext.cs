@@ -242,6 +242,29 @@ internal sealed class WorkflowContext(
         }
     }
 
+    // Waits for a call only until its token is cancelled. Polly's timeout cancels the token, but a
+    // call that ignores its token would keep the step waiting for ever; this wait ends anyway, and
+    // Polly reports the timeout. The abandoned call may still finish: for a tool that is not safe
+    // to retry its outcome is then unknown, which is exactly what the check is for.
+    private static async Task<T> WaitForCallAsync<T>(Task<T> call, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await call.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (!call.IsCompleted)
+        {
+            // A late failure of the abandoned call is observed here, so it does not surface as an
+            // unobserved task exception.
+            _ = call.ContinueWith(
+                static abandoned => _ = abandoned.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
+        }
+    }
+
     private Task<TResult> RunPlainStepAsync<TResult>(string name, Func<CancellationToken, Task<TResult>> action, CancellationToken cancellationToken)
     {
         return RunStepAsync(name, slot => slot.Recorded is { } recorded
@@ -313,7 +336,7 @@ internal sealed class WorkflowContext(
             else
             {
                 var pipeline = RetryPipelines.Create(budget, timeProvider, shouldRetry ?? (_ => true), logger, $"step '{slot.Name}' of run {RunId}");
-                result = await pipeline.ExecuteAsync(async token => await action(token), stepCancellation.Token);
+                result = await pipeline.ExecuteAsync(async token => await WaitForCallAsync(action(token), token), stepCancellation.Token);
             }
 
             // Inside the try, because a result that cannot be stored or read back fails the step the
@@ -382,7 +405,7 @@ internal sealed class WorkflowContext(
         {
             // One attempt, with the timeout of the budget; the policy allows no retry.
             var pipeline = RetryPipelines.Create(tool.Policy.Budget, timeProvider, _ => false, logger, $"step '{slot.Name}' of run {RunId}");
-            output = await pipeline.ExecuteAsync(async token => await tool.InvokeAsync(input, call, token), stepCancellation.Token);
+            output = await pipeline.ExecuteAsync(async token => await WaitForCallAsync(tool.InvokeAsync(input, call, token), token), stepCancellation.Token);
         }
         catch (ToolRejectedException exception)
         {
@@ -436,7 +459,7 @@ internal sealed class WorkflowContext(
             // on the token of the run only: the token of the step may have ended the call, but a call
             // that may have taken effect must be settled while the host still runs.
             var pipeline = RetryPipelines.Create(tool.Policy.CheckBudget, timeProvider, _ => true, logger, $"the check of step '{slot.Name}' of run {RunId}");
-            check = await pipeline.ExecuteAsync(async token => await checkableTool.CheckAsync(input, call, token), runCancellationToken);
+            check = await pipeline.ExecuteAsync(async token => await WaitForCallAsync(checkableTool.CheckAsync(input, call, token), token), runCancellationToken);
         }
         catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
         {

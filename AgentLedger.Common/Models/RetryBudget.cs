@@ -9,8 +9,8 @@ namespace AgentLedger.Common.Models;
 ///   retried.
 /// - The wait grows exponentially from <see cref="BaseDelay"/>, with random jitter, so runs that
 ///   fail together do not retry together.
-/// - The timeout applies to every attempt. The call must observe its cancellation token for the
-///   timeout to stop it; a call that ignores the token runs until it ends.
+/// - The timeout applies to every attempt. It cancels the token of the call and ends the wait for
+///   it, also when the call ignores its token; such a call keeps running in the background.
 /// - The timeout must be between 10 milliseconds and 1 day, and the delay between 0 and 1 day.
 /// </remarks>
 /// <param name="MaxAttempts">The number of attempts, including the first one.</param>

@@ -614,6 +614,50 @@ public class WorkflowContextTests
         run.Error.ShouldNotBeNull().Type.ShouldBe(typeof(TimeoutRejectedException).FullName);
     }
 
+    // The case of issue #3 with a real timeout: the charge goes through, the answer never comes,
+    // and the timeout of the budget ends the call. The check must find the charge.
+    [Fact]
+    public async Task CallToolAsync_GivenAPaymentThatHangsAfterCharging_ShouldTimeOutAndFindTheChargeByTheCheck()
+    {
+        // Arrange
+        var tool = new FakePaymentTool(ToolPolicy.Checkable) { Failure = PaymentFailure.HangAfterCharging };
+        var workflow = CreatePaymentWorkflow(tool);
+        var start = _sut.StartAsync(workflow, s_payment, TestToken);
+        await tool.Called;
+
+        // Act
+        _timeProvider.Advance(RetryBudget.SingleAttempt.AttemptTimeout);
+        var runId = await start;
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+        tool.Charges.ShouldHaveSingleItem();
+        tool.Checks.ShouldHaveSingleItem();
+    }
+
+    // A tool that ignores its token would hold the run for ever; the timeout must end the wait
+    // anyway, and the check settles the abandoned call.
+    [Fact]
+    public async Task CallToolAsync_GivenACallThatIgnoresItsToken_ShouldStillTimeOut()
+    {
+        // Arrange
+        var tool = new FakePaymentTool(ToolPolicy.Checkable) { Failure = PaymentFailure.HangAfterCharging, IgnoresToken = true };
+        var workflow = CreatePaymentWorkflow(tool);
+        var start = _sut.StartAsync(workflow, s_payment, TestToken);
+        await tool.Called;
+
+        // Act
+        _timeProvider.Advance(RetryBudget.SingleAttempt.AttemptTimeout);
+
+        // A real-time limit, so a regression fails the test instead of hanging it.
+        var runId = await start.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+        tool.Charges.ShouldHaveSingleItem();
+        tool.Checks.ShouldHaveSingleItem();
+    }
+
     // A read that fails for a moment should not fail the run; the budget gives it more attempts,
     // with the same idempotency key and a growing attempt number.
     [Fact]

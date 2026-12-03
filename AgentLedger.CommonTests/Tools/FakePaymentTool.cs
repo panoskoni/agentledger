@@ -45,6 +45,16 @@ public sealed class FakePaymentTool(ToolPolicy policy) : ICheckableTool<PaymentR
     public bool CheckFails { get; set; }
 
     /// <summary>
+    /// The check answers <c>null</c>, as a tool with a bug in its check would.
+    /// </summary>
+    public bool CheckAnswersNull { get; set; }
+
+    /// <summary>
+    /// A call that hangs ignores its cancellation token, so only a timeout from outside ends it.
+    /// </summary>
+    public bool IgnoresToken { get; set; }
+
+    /// <summary>
     /// Completes when the first call arrives, so a test can move the clock while the call hangs.
     /// </summary>
     public Task Called => _called.Task;
@@ -98,7 +108,7 @@ public sealed class FakePaymentTool(ToolPolicy policy) : ICheckableTool<PaymentR
             case PaymentFailure.TimeOutBeforeCharging:
                 throw new TimeoutException("The payment API did not answer in time.");
             case PaymentFailure.Hang:
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                await HangAsync(cancellationToken);
                 break;
         }
 
@@ -110,6 +120,11 @@ public sealed class FakePaymentTool(ToolPolicy policy) : ICheckableTool<PaymentR
         }
 
         StopHostAfterCharging?.Cancel();
+
+        if (Failure is PaymentFailure.HangAfterCharging)
+        {
+            await HangAsync(cancellationToken);
+        }
 
         return Failure is PaymentFailure.TimeOutAfterCharging
             ? throw new TimeoutException("The payment API did not answer in time.")
@@ -128,6 +143,11 @@ public sealed class FakePaymentTool(ToolPolicy policy) : ICheckableTool<PaymentR
             throw new IOException("The payment API is unreachable.");
         }
 
+        if (CheckAnswersNull)
+        {
+            return Task.FromResult<ToolCheck<PaymentReceipt>>(null!);
+        }
+
         if (CheckCannotTell)
         {
             return Task.FromResult<ToolCheck<PaymentReceipt>>(new ToolCheck<PaymentReceipt>.Unknown());
@@ -138,5 +158,10 @@ public sealed class FakePaymentTool(ToolPolicy policy) : ICheckableTool<PaymentR
         return Task.FromResult<ToolCheck<PaymentReceipt>>(receipt is null
             ? new ToolCheck<PaymentReceipt>.NotDone()
             : new ToolCheck<PaymentReceipt>.Done(receipt));
+    }
+
+    private Task HangAsync(CancellationToken cancellationToken)
+    {
+        return Task.Delay(Timeout.InfiniteTimeSpan, IgnoresToken ? CancellationToken.None : cancellationToken);
     }
 }

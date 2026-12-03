@@ -28,5 +28,11 @@ public enum PaymentFailure
     /// <summary>
     /// The API never answers; only the timeout of the budget ends the call.
     /// </summary>
-    Hang
+    Hang,
+
+    /// <summary>
+    /// The API charges the card and then never answers; only the timeout of the budget ends the
+    /// call.
+    /// </summary>
+    HangAfterCharging
 }

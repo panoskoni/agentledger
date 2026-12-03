@@ -14,7 +14,8 @@ namespace AgentLedger.Common.Abstractions;
 /// - Throw <see cref="Exceptions.ToolRejectedException"/> when the target answered that the call did
 ///   nothing. Any other exception of a tool that is not safe to retry means that the outcome of the
 ///   call is unknown.
-/// - Observe the cancellation token, or the timeout of the budget cannot stop a call that hangs.
+/// - Observe the cancellation token. The timeout of the budget ends the wait for a call that
+///   ignores it, but such a call keeps running in the background, and its outcome is unknown.
 /// </remarks>
 /// <typeparam name="TInput">The input of a call; it is not stored.</typeparam>
 /// <typeparam name="TOutput">The output of a call; stored as JSON in the journal.</typeparam>
