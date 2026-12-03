@@ -110,12 +110,12 @@ public sealed class InMemoryJournalStore : IJournalStore
 
             if (step.Sequence < 0
                 || step.Sequence >= steps.Count
-                || steps[step.Sequence] is not { Status: StepStatus.Started or StepStatus.Waiting } open
+                || steps[step.Sequence] is not { Status: StepStatus.Started or StepStatus.Waiting or StepStatus.OutcomeUnknown } open
                 || !string.Equals(open.Name, step.Name, StringComparison.Ordinal))
             {
                 throw new AgentLedgerException(
                     ErrorCodes.StepNotStarted,
-                    $"Run {step.RunId} has no started or waiting step '{step.Name}' at position {step.Sequence}; another writer recorded its outcome first.");
+                    $"Run {step.RunId} has no started, waiting or unknown step '{step.Name}' at position {step.Sequence}; another writer recorded its outcome first.");
             }
 
             steps[step.Sequence] = step;

@@ -59,19 +59,20 @@ public interface IJournalStore
     Task AppendStepAsync(StepRecord step, long fencingToken, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Replaces a started or waiting step with its outcome, at <see cref="StepRecord.Sequence"/>.
+    /// Replaces a started, waiting or unknown step with its outcome, at <see cref="StepRecord.Sequence"/>.
     /// </summary>
     /// <remarks>
     /// - A call to a tool that is not safe to retry is appended as <see cref="StepStatus.Started"/>
     ///   before the call, and its outcome replaces that record once the call ends.
     /// - An approval is appended as <see cref="StepStatus.Waiting"/>, and its decision or its expiry
     ///   replaces that record.
+    /// - A step with an unknown outcome is replaced once, when a person settles it.
     /// - The checks of the fencing token and of an open step with the same name at the position and
     ///   the write must be one atomic operation, so two writers can never both record the outcome
     ///   of one step.
     /// </remarks>
     /// <exception cref="Exceptions.AgentLedgerException">
-    /// <c>AGLS0101-03</c> when the position holds no started or waiting step with the name of
+    /// <c>AGLS0101-03</c> when the position holds no started, waiting or unknown step with the name of
     /// <paramref name="step"/>; <c>AGLS0301-01</c> when the fencing token is not the current one;
     /// <c>AGLC0301-01</c> when the run does not exist.
     /// </exception>

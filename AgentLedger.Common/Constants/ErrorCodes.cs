@@ -100,8 +100,8 @@ public static class ErrorCodes
     public const string StepOutOfOrder = "AGLS0101-02";
 
     /// <summary>
-    /// The outcome of a step was to replace its started or waiting record, but the position holds no
-    /// such step with that name; another writer recorded the outcome first.
+    /// The outcome of a step was to replace its started, waiting or unknown record, but the position
+    /// holds no such step with that name; another writer recorded the outcome first.
     /// </summary>
     public const string StepNotStarted = "AGLS0101-03";
 

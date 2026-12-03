@@ -4,6 +4,7 @@ using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
 using AgentLedger.CommonTests.Fakes;
+using AgentLedger.CommonTests.Tools;
 using AgentLedger.CommonTests.Workflows;
 using AgentLedger.Core.Options;
 using AgentLedger.Core.Services;
@@ -835,6 +836,80 @@ public class WorkflowRunnerTests
 
     #endregion
 
+    #region SettleOutcomeAsync
+
+    // A person who sees the charge at the payment provider settles that the call took effect; the
+    // run must go on with that output, and the card must not be charged again.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenACallThatTookEffect_ShouldLetTheResumedRunGoOnWithItsOutput()
+    {
+        // Arrange
+        var (tool, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var charge = tool.Charges.ShouldHaveSingleItem();
+        var sut = CreateRunner();
+
+        // Act
+        var settled = await sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, new OutcomeSettlement<PaymentReceipt>.TookEffect { SettledBy = "alice@example.com", Output = charge }, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        settled.Status.ShouldBe(RunStatus.Running);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize(charge));
+        tool.Calls.ShouldHaveSingleItem();
+    }
+
+    // A person who finds no charge settles that the call did not take effect; the workflow gets a
+    // failed step and decides, and nothing calls the tool behind its back.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenACallThatDidNotTakeEffect_ShouldFailTheStepOnResume()
+    {
+        // Arrange
+        var (tool, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var sut = CreateRunner();
+
+        // Act
+        await sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, new OutcomeSettlement<PaymentReceipt>.DidNotTakeEffect { SettledBy = "alice@example.com", Reason = "No charge at the provider." }, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldNotBeNull().Message.ShouldContain("No charge at the provider.");
+        tool.Calls.ShouldHaveSingleItem();
+    }
+
+    // Only an unknown outcome can be settled; a settlement must never overwrite a known one.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenARunWithoutAnUnknownOutcome_ShouldThrowOutcomeNotUnknown()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.StartAsync(workflow, StepCount, TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.SettleOutcomeAsync(runId, "step-0", new OutcomeSettlement<int>.TookEffect { SettledBy = "alice@example.com", Output = 1 }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.OutcomeNotUnknown);
+    }
+
+    // A settlement for another step must not be taken for the one whose outcome is unknown.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenAnotherStepName_ShouldThrowOutcomeNotUnknown()
+    {
+        // Arrange
+        var (_, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.SettleOutcomeAsync(runId, "refund-card", new OutcomeSettlement<PaymentReceipt>.DidNotTakeEffect { SettledBy = "alice@example.com", Reason = "Wrong step." }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.OutcomeNotUnknown);
+    }
+
+    #endregion
+
     #region GetRunAsync
 
     // An unknown id must read as "no run", so a caller can tell it apart from a run that failed.
@@ -856,6 +931,18 @@ public class WorkflowRunnerTests
     private WorkflowRunner CreateRunner(IJournalStore? journal = null)
     {
         return new WorkflowRunner(journal ?? _journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, s_runnerOptions);
+    }
+
+    // Starts a payment that charges the card but loses its answer, with a tool that is never
+    // retried, so the run stops with an unknown outcome.
+    private async Task<(FakePaymentTool Tool, Guid RunId)> StartPaymentWithUnknownOutcomeAsync()
+    {
+        var tool = new FakePaymentTool(ToolPolicy.NeverRetried) { Failure = PaymentFailure.TimeOutAfterCharging };
+        var workflow = new DelegateWorkflow<PaymentRequest, PaymentReceipt>("paying", (context, input, token) => context.CallToolAsync(tool, input, token));
+        _catalog.Add(workflow);
+        var runId = await CreateRunner().StartAsync(workflow, new PaymentRequest("order-1", 25.00m), TestToken);
+
+        return (tool, runId);
     }
 
     // Starts a refund of 25 EUR that stops at its approval, the way a real run waits for a person.

@@ -78,4 +78,23 @@ public interface IWorkflowRunner
     /// </exception>
     /// <returns>The run as it is after the decision.</returns>
     Task<WorkflowRun> DecideAsync(Guid runId, string stepName, ApprovalDecision decision, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Records what a person found out about a call whose outcome stayed unknown, and sets the run
+    /// running again.
+    /// </summary>
+    /// <remarks>
+    /// - <see cref="OutcomeSettlement{TOutput}.TookEffect"/> completes the step with the output, so
+    ///   the resumed workflow goes on as if the call had answered; the tool is not called again.
+    /// - <see cref="OutcomeSettlement{TOutput}.DidNotTakeEffect"/> fails the step, so the resumed
+    ///   workflow gets <see cref="Exceptions.StepFailedException"/> and decides what follows.
+    /// - The run goes on with the next resume, as after a decision.
+    /// </remarks>
+    /// <exception cref="Exceptions.AgentLedgerException">
+    /// <c>AGLC0301-01</c> when the run does not exist; <c>AGLC0304-01</c> when the run or the step
+    /// named <paramref name="stepName"/> has no unknown outcome; <c>AGLC0302-01</c> when another
+    /// caller holds the run.
+    /// </exception>
+    /// <returns>The run as it is after the settlement.</returns>
+    Task<WorkflowRun> SettleOutcomeAsync<TOutput>(Guid runId, string stepName, OutcomeSettlement<TOutput> settlement, CancellationToken cancellationToken = default);
 }

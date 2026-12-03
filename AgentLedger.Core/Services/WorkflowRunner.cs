@@ -182,6 +182,32 @@ public class WorkflowRunner : IWorkflowRunner
         }
     }
 
+    public async Task<WorkflowRun> SettleOutcomeAsync<TOutput>(Guid runId, string stepName, OutcomeSettlement<TOutput> settlement, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+        ArgumentNullException.ThrowIfNull(settlement);
+        ArgumentException.ThrowIfNullOrWhiteSpace(settlement.SettledBy);
+
+        ClaimLocally(runId);
+        try
+        {
+            var run = await _journal.GetRunAsync(runId, cancellationToken)
+                ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
+            EnsureOutcomeUnknown(run);
+
+            var lease = await _journal.TryClaimRunAsync(runId, Owner, _timeProvider.GetUtcNow(), _options.LeaseDuration, cancellationToken)
+                ?? throw new AgentLedgerException(
+                    ErrorCodes.RunAlreadyActive,
+                    $"Run {runId} is held by another caller or host; the settlement can be sent again once it is free.");
+
+            return await RunUnderLeaseAsync(lease, token => RecordSettlementAsync(lease, stepName, settlement, token), cancellationToken);
+        }
+        finally
+        {
+            ReleaseLocally(runId);
+        }
+    }
+
     /// <summary>
     /// Resumes a run that a resumer claimed already.
     /// </summary>
@@ -234,6 +260,16 @@ public class WorkflowRunner : IWorkflowRunner
         };
     }
 
+    private static void EnsureOutcomeUnknown(WorkflowRun run)
+    {
+        if (run.Status is not RunStatus.OutcomeUnknown)
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.OutcomeNotUnknown,
+                $"Run {run.RunId} is {run.Status}, so it has no unknown outcome to settle.");
+        }
+    }
+
     private static void EnsureWaiting(WorkflowRun run)
     {
         if (run.Status is not RunStatus.Waiting)
@@ -278,6 +314,41 @@ public class WorkflowRunner : IWorkflowRunner
         var running = run with { Status = RunStatus.Running, WaitUntil = null, UpdatedAt = now };
         await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(running, lease.FencingToken, CancellationToken.None), $"the state of run {run.RunId}");
         _logger.LogInformation("{DecidedBy} decided {Decision} on step {StepName} of run {RunId}; the run goes on with its next resume.", decision.DecidedBy, decision.GetType().Name, stepName, run.RunId);
+
+        return running;
+    }
+
+    private async Task<WorkflowRun> RecordSettlementAsync<TOutput>(RunLease lease, string stepName, OutcomeSettlement<TOutput> settlement, CancellationToken cancellationToken)
+    {
+        // Read again under the lease, because another caller may have settled the run meanwhile.
+        var run = (await _journal.GetRunAsync(lease.RunId, cancellationToken))!;
+        EnsureOutcomeUnknown(run);
+
+        var steps = await _journal.GetStepsAsync(run.RunId, cancellationToken);
+        var unknown = steps.FirstOrDefault(step => step.Status is StepStatus.OutcomeUnknown && string.Equals(step.Name, stepName, StringComparison.Ordinal))
+            ?? throw new AgentLedgerException(
+                ErrorCodes.OutcomeNotUnknown,
+                $"Step '{stepName}' of run {run.RunId} has no unknown outcome to settle.");
+
+        var now = _timeProvider.GetUtcNow();
+        var settled = settlement switch
+        {
+            OutcomeSettlement<TOutput>.TookEffect tookEffect =>
+                unknown with { Status = StepStatus.Completed, ResultJson = JournalSerializer.Serialize(tookEffect.Output), Error = null, CompletedAt = now },
+            OutcomeSettlement<TOutput>.DidNotTakeEffect didNotTakeEffect =>
+                unknown with
+                {
+                    Status = StepStatus.Failed,
+                    Error = new RecordedError("AgentLedger.OutcomeSettled", $"{settlement.SettledBy} settled that the call did not take effect: {didNotTakeEffect.Reason}"),
+                    CompletedAt = now
+                },
+            _ => throw new ArgumentException($"{settlement.GetType().Name} is not a settlement AgentLedger knows.", nameof(settlement))
+        };
+        await JournalWriter.WriteAsync(() => _journal.CompleteStepAsync(settled, lease.FencingToken, CancellationToken.None), $"the settlement of step '{stepName}' of run {run.RunId}");
+
+        var running = run with { Status = RunStatus.Running, Error = null, UpdatedAt = now };
+        await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(running, lease.FencingToken, CancellationToken.None), $"the state of run {run.RunId}");
+        _logger.LogInformation("{SettledBy} settled step {StepName} of run {RunId} as {Settlement}; the run goes on with its next resume.", settlement.SettledBy, stepName, run.RunId, settlement.GetType().Name);
 
         return running;
     }
