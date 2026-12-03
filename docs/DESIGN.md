@@ -75,11 +75,12 @@ Together these rules make every step effectively once: a finished step is never 
 - **An event store or Redis:** rejected, because most teams already operate a relational database, and its transactions are enough.
 
 ## 8. Recovery after a crash
-**Decision:** a hosted service in `AgentLedger.Hosting` looks for unfinished runs on a timer and resumes them. A run is claimed with `FOR UPDATE SKIP LOCKED`, so two hosts that share one database never execute the same run at the same time.
+**Decision:** a hosted service in `AgentLedger.Hosting` looks for unfinished runs on a timer and resumes them. A host claims a run with a lease: an owner, an expiry and a fencing token stored on the run. While the run executes, the host renews the lease with a heartbeat, and every journal write checks the fencing token, so a host whose lease expired (for example after a long garbage collection pause) can no longer write. In the short window after a lease expires, two hosts can still start the same step; the tool safety rules in section 5 make that window safe.
 
 **Alternatives considered:**
+- **A row lock with `FOR UPDATE SKIP LOCKED`, held for the whole run:** rejected, because a row lock lives only as long as its transaction, and a run that spans minutes of model calls cannot keep a transaction open. `SKIP LOCKED` is still used, but only to pick the runs to claim.
 - **Resume only when a caller asks:** rejected, because a run that nobody asks about would stay unfinished.
-- **A distributed lock service:** rejected, because the database already provides the lock.
+- **A distributed lock service:** rejected, because the database already holds the lease.
 
 ## 9. Observability
 **Decision:** runs, steps, model calls and tool calls produce OpenTelemetry traces and metrics. Model calls follow the OpenTelemetry semantic conventions for generative AI.
