@@ -1,9 +1,11 @@
+using System.Text.Json;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
 using AgentLedger.Core.Helpers;
 using AgentLedger.Core.Policies;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 
 namespace AgentLedger.Core.Services;
@@ -29,6 +31,9 @@ internal sealed class WorkflowContext(
     private const string ReservedPrefix = "agentledger:";
     private const string UtcNowStepName = ReservedPrefix + "utc-now";
     private const string NewIdStepName = ReservedPrefix + "new-id";
+
+    private static readonly Type? s_functionInvokingChatClientType =
+        Type.GetType("Microsoft.Extensions.AI.FunctionInvokingChatClient, Microsoft.Extensions.AI", throwOnError: false);
 
     private readonly Dictionary<string, int> _occurrences = [];
     private int _nextSequence;
@@ -100,8 +105,46 @@ internal sealed class WorkflowContext(
                 token => tool.InvokeAsync(input, CreateCall(slot.Name, ++attempt), token),
                 tool.Policy.Budget,
                 exception => exception is not ToolRejectedException,
+                jsonOptions: null,
                 cancellationToken);
         });
+    }
+
+    public Task<ChatResponse> CallModelAsync(
+        string name,
+        IChatClient chatClient,
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        RetryBudget? budget = null,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateStepName(name);
+        ArgumentNullException.ThrowIfNull(chatClient);
+        ArgumentNullException.ThrowIfNull(messages);
+
+        var modelBudget = budget ?? RetryBudget.ModelCall;
+        RetryPipelines.Validate(modelBudget, $"The budget of model call '{name}'");
+        EnsureNoFunctionInvocation(chatClient, name);
+
+        // Copied once, so every attempt sends the same messages, even when the caller changes its
+        // list in the meantime.
+        List<ChatMessage> requestMessages = [.. messages];
+
+        return RunStepAsync(name, slot => slot.Recorded is { } recorded
+            ? Task.FromResult(Replay<ChatResponse>(recorded, AIJsonUtilities.DefaultOptions))
+            : ExecuteAsync(
+                slot,
+                async token =>
+                {
+                    var response = await chatClient.GetResponseAsync(requestMessages, options, token);
+                    EnsureNoFunctionResults(response, slot.Name);
+
+                    return response;
+                },
+                modelBudget,
+                exception => exception is not AgentLedgerException,
+                AIJsonUtilities.DefaultOptions,
+                cancellationToken));
     }
 
     /// <summary>
@@ -115,6 +158,31 @@ internal sealed class WorkflowContext(
             throw new AgentLedgerException(
                 ErrorCodes.JournalMismatch,
                 $"Run {RunId} finished after {_nextSequence} steps, but the journal holds {recordedSteps.Count}; the workflow code changed after the run started.");
+        }
+    }
+
+    // A client that invokes functions would run the tool calls of the model inside one step, outside
+    // the tool safety rules, and run them again whenever the step runs again. The type is looked up
+    // by name, because AgentLedger references only the abstractions of Microsoft.Extensions.AI.
+    private static void EnsureNoFunctionInvocation(IChatClient chatClient, string name)
+    {
+        if (s_functionInvokingChatClientType is not null && chatClient.GetService(s_functionInvokingChatClientType) is not null)
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.ChatClientInvokesFunctions,
+                $"The chat client of model call '{name}' invokes functions itself; pass a client without function invocation and call each tool the model asks for with CallToolAsync.");
+        }
+    }
+
+    // A response with function results shows that a client the name lookup could not recognise ran
+    // the functions. The tools ran already, so the step fails instead of being asked again.
+    private static void EnsureNoFunctionResults(ChatResponse response, string stepName)
+    {
+        if (response.Messages.SelectMany(message => message.Contents).Any(content => content is FunctionResultContent))
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.ChatClientInvokesFunctions,
+                $"The response of model call '{stepName}' contains function results, so its chat client invoked functions itself.");
         }
     }
 
@@ -160,7 +228,7 @@ internal sealed class WorkflowContext(
     {
         return RunStepAsync(name, slot => slot.Recorded is { } recorded
             ? Task.FromResult(Replay<TResult>(recorded))
-            : ExecuteAsync(slot, action, budget: null, shouldRetry: null, cancellationToken));
+            : ExecuteAsync(slot, action, budget: null, shouldRetry: null, jsonOptions: null, cancellationToken));
     }
 
     // Steps run one at a time: the position of a step is its place in the order of calls, and two
@@ -200,6 +268,7 @@ internal sealed class WorkflowContext(
         Func<CancellationToken, Task<TResult>> action,
         RetryBudget? budget,
         Func<Exception, bool>? shouldRetry,
+        JsonSerializerOptions? jsonOptions,
         CancellationToken cancellationToken)
     {
         // A host that is stopping starts no new step, also when the action would ignore its token.
@@ -227,7 +296,7 @@ internal sealed class WorkflowContext(
 
             // Inside the try, because a result that cannot be stored fails the step the same way
             // on every attempt.
-            resultJson = JournalSerializer.Serialize(result);
+            resultJson = JournalSerializer.Serialize(result, jsonOptions);
         }
         catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
         {
@@ -413,13 +482,13 @@ internal sealed class WorkflowContext(
         return JournalWriter.WriteAsync(() => journal.CompleteStepAsync(step, CancellationToken.None), $"the outcome of step '{slot.Name}' of run {RunId}");
     }
 
-    private TResult Replay<TResult>(StepRecord recorded)
+    private TResult Replay<TResult>(StepRecord recorded, JsonSerializerOptions? jsonOptions = null)
     {
         var error = recorded.Error ?? new RecordedError("Unknown", "The step has no recorded error.");
 
         return recorded.Status switch
         {
-            StepStatus.Completed => JournalSerializer.Deserialize<TResult>(recorded.ResultJson, $"step '{recorded.Name}' of run {RunId}"),
+            StepStatus.Completed => JournalSerializer.Deserialize<TResult>(recorded.ResultJson, $"step '{recorded.Name}' of run {RunId}", jsonOptions),
             StepStatus.Failed => throw new StepFailedException(recorded.Name, error),
             StepStatus.OutcomeUnknown => throw new ToolOutcomeUnknownException(recorded.Name, error),
             _ => throw new AgentLedgerException(

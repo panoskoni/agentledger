@@ -51,8 +51,8 @@ public static class ErrorCodes
     public const string RunAlreadyActive = "AGLC0302-01";
 
     /// <summary>
-    /// The policy of a tool cannot be applied: a retry budget is out of range, or a tool that is
-    /// not safe to retry has a budget of more than one attempt.
+    /// The policy of a tool or the budget of a model call cannot be applied: a retry budget is out
+    /// of range, or a tool that is not safe to retry has a budget of more than one attempt.
     /// </summary>
     public const string ToolPolicyInvalid = "AGLC0401-01";
 

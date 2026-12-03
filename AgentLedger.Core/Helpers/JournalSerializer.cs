@@ -13,9 +13,11 @@ internal static class JournalSerializer
     // like the C# types it came from.
     private static readonly JsonSerializerOptions s_options = new(JsonSerializerDefaults.General);
 
-    public static string Serialize<T>(T value)
+    /// <param name="value">The value to store.</param>
+    /// <param name="options">The options of a value that needs its own, such as a model response; <c>null</c> for the journal defaults.</param>
+    public static string Serialize<T>(T value, JsonSerializerOptions? options = null)
     {
-        return JsonSerializer.Serialize(value, s_options);
+        return JsonSerializer.Serialize(value, options ?? s_options);
     }
 
     /// <summary>
@@ -28,7 +30,8 @@ internal static class JournalSerializer
     /// </remarks>
     /// <param name="json">The recorded JSON.</param>
     /// <param name="description">What the value is, for the error message, for example "step 'charge' of run ...".</param>
-    public static T Deserialize<T>(string? json, string description)
+    /// <param name="options">The options the value was written with; <c>null</c> for the journal defaults.</param>
+    public static T Deserialize<T>(string? json, string description, JsonSerializerOptions? options = null)
     {
         if (json is null)
         {
@@ -37,7 +40,7 @@ internal static class JournalSerializer
 
         try
         {
-            return JsonSerializer.Deserialize<T>(json, s_options)!;
+            return JsonSerializer.Deserialize<T>(json, options ?? s_options)!;
         }
         catch (JsonException exception)
         {

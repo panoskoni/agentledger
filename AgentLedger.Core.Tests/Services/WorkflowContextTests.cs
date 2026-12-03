@@ -7,6 +7,7 @@ using AgentLedger.CommonTests.Tools;
 using AgentLedger.CommonTests.Workflows;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Polly.Timeout;
@@ -525,6 +526,112 @@ public class WorkflowContextTests
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, "order-1", TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.ToolCheckMissing);
+    }
+
+    #endregion
+
+    #region CallModelAsync
+
+    // A resumed run must not pay again for the finished part of the run: the response of a
+    // finished model call comes from the journal, with the tool requests of the model intact.
+    [Fact]
+    public async Task CallModelAsync_AfterAResume_ShouldReturnTheRecordedResponseWithoutAskingTheModelAgain()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 0);
+        var chatClient = new FakeChatClient().Answer(new ChatResponse(new ChatMessage(ChatRole.Assistant,
+        [
+            new TextContent("The order qualifies for a refund."),
+            new FunctionCallContent("call-1", "refund", new Dictionary<string, object?> { ["orderId"] = "order-1" })
+        ])));
+        var workflow = new DelegateWorkflow<string, string>("reading-request", async (context, input, token) =>
+        {
+            _lastRunId = context.RunId;
+            var response = await context.CallModelAsync("read-request", chatClient, [new ChatMessage(ChatRole.User, input)], cancellationToken: token);
+            await context.StepAsync("after-the-model", stepToken =>
+            {
+                crashPlan.CrashIfDue(0, stepToken);
+                return Task.FromResult(true);
+            }, token);
+
+            var toolRequest = response.Messages.SelectMany(message => message.Contents).OfType<FunctionCallContent>().Single();
+            return $"{response.Text}|{toolRequest.Name}|{toolRequest.Arguments?["orderId"]}";
+        });
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.StartAsync(workflow, "Please refund order-1.", crashPlan.HostStopping));
+
+        // Act
+        var run = await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("The order qualifies for a refund.|refund|order-1"));
+        chatClient.Requests.ShouldBe(1);
+    }
+
+    // A rate limit or a 5xx of the provider passes; a model call is safe to retry, so the budget
+    // asks again.
+    [Fact]
+    public async Task CallModelAsync_GivenAProviderThatFailsOnce_ShouldAskAgainWithinTheBudget()
+    {
+        // Arrange
+        var chatClient = new FakeChatClient().Fail(new HttpRequestException("Too many requests.")).Answer("Refund approved.");
+        var workflow = new DelegateWorkflow<string, string>("asking", async (context, input, token) =>
+            (await context.CallModelAsync("ask", chatClient, [new ChatMessage(ChatRole.User, input)], budget: s_quickBudget, cancellationToken: token)).Text);
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, "Refund order-1?", TestToken);
+
+        // Assert
+        var run = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("Refund approved."));
+        chatClient.Requests.ShouldBe(2);
+    }
+
+    // A client that invokes functions would run the tools of the model inside one step, and again
+    // after every crash; the call must be refused before anything runs.
+    [Fact]
+    public async Task CallModelAsync_GivenAClientThatInvokesFunctions_ShouldThrowChatClientInvokesFunctions()
+    {
+        // Arrange
+        var innerClient = new FakeChatClient().Answer("Refund approved.");
+        using var chatClient = new ChatClientBuilder(innerClient).UseFunctionInvocation().Build();
+        var workflow = new DelegateWorkflow<string, string>("asking", async (context, input, token) =>
+            (await context.CallModelAsync("ask", chatClient, [new ChatMessage(ChatRole.User, input)], cancellationToken: token)).Text);
+        _catalog.Add(workflow);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, "Refund order-1?", TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.ChatClientInvokesFunctions);
+        innerClient.Requests.ShouldBe(0);
+    }
+
+    // A client that the check cannot recognise may still have run functions. Its response shows
+    // it, and the step fails instead of asking again, because the tools ran already.
+    [Fact]
+    public async Task CallModelAsync_GivenAResponseWithFunctionResults_ShouldFailTheStep()
+    {
+        // Arrange
+        var chatClient = new FakeChatClient().Answer(new ChatResponse(
+        [
+            new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("call-1", "refund")]),
+            new ChatMessage(ChatRole.Tool, [new FunctionResultContent("call-1", "refunded")]),
+            new ChatMessage(ChatRole.Assistant, "The refund is done.")
+        ]));
+        var workflow = new DelegateWorkflow<string, string>("asking", async (context, input, token) =>
+            (await context.CallModelAsync("ask", chatClient, [new ChatMessage(ChatRole.User, input)], cancellationToken: token)).Text);
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, "Refund order-1?", TestToken);
+
+        // Assert
+        var run = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldNotBeNull().Message.ShouldContain("function results");
+        chatClient.Requests.ShouldBe(1);
     }
 
     #endregion

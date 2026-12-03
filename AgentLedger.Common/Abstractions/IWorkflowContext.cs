@@ -1,3 +1,6 @@
+using AgentLedger.Common.Models;
+using Microsoft.Extensions.AI;
+
 namespace AgentLedger.Common.Abstractions;
 
 /// <summary>
@@ -92,4 +95,35 @@ public interface IWorkflowContext
     /// <param name="cancellationToken">Stops the call, in addition to the token of the run.</param>
     /// <returns>The output of the tool, from the call, the check or the journal.</returns>
     Task<TOutput> CallToolAsync<TInput, TOutput>(string name, ITool<TInput, TOutput> tool, TInput input, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends messages to a model in a named step, or returns the recorded response when the run
+    /// already finished the step, so a resumed run never sends the prompt of a finished step again.
+    /// </summary>
+    /// <remarks>
+    /// - A model call is safe to retry: a failed call is retried within the budget, by default
+    ///   <see cref="Models.RetryBudget.ModelCall"/>, and the step fails with
+    ///   <see cref="Exceptions.StepFailedException"/> once the budget is spent.
+    /// - Only the response is stored, with the JSON options of Microsoft.Extensions.AI; the messages
+    ///   are not, because the code builds them the same way on every attempt.
+    /// - The chat client must not invoke functions itself. Run each tool call the model asks for with
+    ///   <see cref="CallToolAsync{TInput, TOutput}(string, ITool{TInput, TOutput}, TInput, CancellationToken)"/>,
+    ///   so it gets its own step and the rules of its safety. A client with
+    ///   <c>FunctionInvokingChatClient</c> fails with <c>AGLC0402-01</c> before the call, and a
+    ///   response with function results fails the step.
+    /// </remarks>
+    /// <param name="name">The step name; it must not contain <c>#</c> or start with <c>agentledger:</c>.</param>
+    /// <param name="chatClient">The client of the model, without function invocation.</param>
+    /// <param name="messages">The messages to send; copied once, so every attempt sends the same.</param>
+    /// <param name="options">The options of the request.</param>
+    /// <param name="budget">The retry budget; <c>null</c> for <see cref="Models.RetryBudget.ModelCall"/>.</param>
+    /// <param name="cancellationToken">Stops the call, in addition to the token of the run.</param>
+    /// <returns>The response of the model, from the call or from the journal.</returns>
+    Task<ChatResponse> CallModelAsync(
+        string name,
+        IChatClient chatClient,
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        RetryBudget? budget = null,
+        CancellationToken cancellationToken = default);
 }

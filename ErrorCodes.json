@@ -39,7 +39,7 @@
     {
       "code": "AGLC0401-01",
       "name": "ToolPolicyInvalid",
-      "description": "The policy of a tool cannot be applied: a retry budget has fewer than one attempt, a negative delay or a timeout outside 10 ms to 1 day, or a tool that is not safe to retry has a budget of more than one attempt."
+      "description": "The policy of a tool or the budget of a model call cannot be applied: a retry budget has fewer than one attempt, a negative delay or a timeout outside 10 ms to 1 day, or a tool that is not safe to retry has a budget of more than one attempt."
     },
     {
       "code": "AGLC0401-02",

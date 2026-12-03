@@ -12,9 +12,10 @@ public class ProjectDependenciesTests
     #region AgentLedger.Common
 
     // Tool authors and store implementers reference only the contract, so it must not pull the
-    // engine, a host or any package into their projects.
+    // engine, a host or any package into their projects, apart from the abstractions of
+    // Microsoft.Extensions.AI that model calls take.
     [Fact]
-    public void Common_ShouldNotDependOnAnyProjectOrPackage()
+    public void Common_ShouldDependOnlyOnTheAiAbstractions()
     {
         // Arrange
         var dependencies = GetResolvedDependencies("AgentLedger.Common");
@@ -23,7 +24,7 @@ public class ProjectDependenciesTests
         var unexpectedLibraries = dependencies.Libraries.Except(s_analyzerPackages).ToArray();
 
         // Assert
-        unexpectedLibraries.ShouldBeEmpty();
+        unexpectedLibraries.ShouldBe(["Microsoft.Extensions.AI.Abstractions"]);
         dependencies.Frameworks.ShouldBe(["Microsoft.NETCore.App"]);
     }
 
