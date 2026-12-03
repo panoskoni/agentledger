@@ -1,6 +1,6 @@
 # Changelog
 
-## vNext
+## 0.1.0
 - Adds tracing and metrics, the refund agent sample with a crash demo, and the packages of release 0.1.0. ([#5](https://github.com/panoskoni/agentledger/issues/5))
   - Runs and steps emit spans and metrics through `System.Diagnostics`, under the names in `AgentLedgerDiagnostics`; the library references no OpenTelemetry package.
   - Each execution of a run is an `invoke_workflow {workflow}` span, a tool call an `execute_tool {tool}` span and any other step a `step {name}` span, following semantic-conventions-genai 0.1.0, which is still in development. A replayed step gets no span, and a retry is an event on the span of its step.
