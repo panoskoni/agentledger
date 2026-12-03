@@ -1,7 +1,15 @@
+using AgentLedger.Common.Abstractions;
+using AgentLedger.Common.Constants;
+using AgentLedger.Common.Exceptions;
+using AgentLedger.CommonTests.Fakes;
+using AgentLedger.CommonTests.Workflows;
+using AgentLedger.Core.Services;
+using AgentLedger.Core.Stores;
 using AgentLedger.Hosting.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
 
 namespace AgentLedger.Core.Tests.Hosting.Extensions;
 
@@ -90,5 +98,120 @@ public class ServiceCollectionExtensionsTests
         Should.Throw<ArgumentNullException>(() => services.AddAgentLedger());
     }
 
+    // A host that adds AgentLedger and nothing else must be able to run a workflow right away.
+    [Fact]
+    public void AddAgentLedger_GivenNoOtherRegistration_ShouldRegisterTheRunnerTheCatalogAndTheInMemoryStore()
+    {
+        // Arrange
+        var services = new ServiceCollection().AddLogging();
+
+        // Act
+        services.AddAgentLedger();
+
+        // Assert
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IWorkflowRunner>().ShouldBeOfType<WorkflowRunner>();
+        provider.GetRequiredService<IJournalStore>().ShouldBeOfType<InMemoryJournalStore>();
+        provider.GetRequiredService<IWorkflowCatalog>().ShouldNotBeNull();
+    }
+
+    // A host that brings its own store, such as the PostgreSQL store, must keep it.
+    [Fact]
+    public void AddAgentLedger_GivenAStoreRegisteredBefore_ShouldKeepThatStore()
+    {
+        // Arrange
+        var store = Substitute.For<IJournalStore>();
+        var services = new ServiceCollection().AddLogging();
+        services.AddSingleton(store);
+
+        // Act
+        services.AddAgentLedger();
+
+        // Assert
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IJournalStore>().ShouldBeSameAs(store);
+    }
+
     #endregion
+
+    #region AddAgentLedgerWorkflow
+
+    // A run is resumed by the name stored on it, so the catalog must find a registered workflow by
+    // that name.
+    [Fact]
+    public void AddAgentLedgerWorkflow_GivenAWorkflow_ShouldLetTheCatalogFindItByName()
+    {
+        // Arrange
+        var services = new ServiceCollection().AddLogging().AddAgentLedger();
+        services.AddSingleton(new StepCounter());
+        services.AddSingleton(CrashPlan.Never);
+
+        // Act
+        services.AddAgentLedgerWorkflow<CountingWorkflow>();
+
+        // Assert
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IWorkflowCatalog>().FindWorkflow(CountingWorkflow.WorkflowName).ShouldBeOfType<CountingWorkflow>();
+    }
+
+    // A name that no workflow uses means "not registered", which the runner reports with its own code.
+    [Fact]
+    public void AddAgentLedgerWorkflow_GivenAnUnknownName_ShouldLetTheCatalogReturnNull()
+    {
+        // Arrange
+        var services = new ServiceCollection().AddLogging().AddAgentLedger();
+        services.AddSingleton(new StepCounter());
+        services.AddSingleton(CrashPlan.Never);
+
+        // Act
+        services.AddAgentLedgerWorkflow<CountingWorkflow>();
+
+        // Assert
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IWorkflowCatalog>().FindWorkflow("unknown").ShouldBeNull();
+    }
+
+    // A class that is not a workflow could never be resumed, so the registration itself must fail.
+    [Fact]
+    public void AddAgentLedgerWorkflow_GivenATypeThatIsNotAWorkflow_ShouldThrowWorkflowTypeInvalid()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+
+        // Act & Assert
+        var exception = Should.Throw<AgentLedgerException>(() => services.AddAgentLedgerWorkflow<StepCounter>());
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowTypeInvalid);
+    }
+
+    // Two workflows under one name would make every resume a guess.
+    [Fact]
+    public void AddAgentLedgerWorkflow_GivenTwoWorkflowsWithOneName_ShouldLetTheCatalogThrowWorkflowNameDuplicated()
+    {
+        // Arrange
+        var services = new ServiceCollection().AddLogging().AddAgentLedger();
+        services.AddSingleton(new StepCounter());
+        services.AddSingleton(CrashPlan.Never);
+
+        // Act
+        services.AddAgentLedgerWorkflow<CountingWorkflow>();
+        services.AddAgentLedgerWorkflow<SecondCountingWorkflow>();
+
+        // Assert
+        using var provider = services.BuildServiceProvider();
+        var exception = Should.Throw<AgentLedgerException>(() => provider.GetRequiredService<IWorkflowCatalog>().FindWorkflow(CountingWorkflow.WorkflowName));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNameDuplicated);
+    }
+
+    #endregion
+
+    // A second workflow class that reuses the name of CountingWorkflow.
+    private sealed class SecondCountingWorkflow : IWorkflow<int, int>
+    {
+        public string Name => CountingWorkflow.WorkflowName;
+
+        public Task<int> RunAsync(IWorkflowContext context, int input, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(input);
+        }
+    }
 }
