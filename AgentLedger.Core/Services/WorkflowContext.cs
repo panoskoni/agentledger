@@ -294,9 +294,11 @@ internal sealed class WorkflowContext(
                 result = await pipeline.ExecuteAsync(async token => await action(token), stepCancellation.Token);
             }
 
-            // Inside the try, because a result that cannot be stored fails the step the same way
-            // on every attempt.
+            // Inside the try, because a result that cannot be stored or read back fails the step the
+            // same way on every attempt. The step returns the result as the journal reads it back,
+            // so the workflow sees the same values and types on the first attempt as on a replay.
             resultJson = JournalSerializer.Serialize(result, jsonOptions);
+            result = JournalSerializer.Deserialize<TResult>(resultJson, $"step '{slot.Name}' of run {RunId}", jsonOptions);
         }
         catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
         {
@@ -454,22 +456,27 @@ internal sealed class WorkflowContext(
     private async Task<TOutput> CompleteWithOutputAsync<TOutput>(StepSlot slot, TOutput output, DateTimeOffset startedAt)
     {
         string outputJson;
+        TOutput recordedOutput;
         try
         {
             outputJson = JournalSerializer.Serialize(output);
+
+            // The output as the journal reads it back, so the workflow sees the same values and
+            // types on the first attempt as on a replay.
+            recordedOutput = JournalSerializer.Deserialize<TOutput>(outputJson, $"the output of step '{slot.Name}' of run {RunId}");
         }
         catch (Exception exception)
         {
-            // The call took effect, but its output cannot be stored. The step fails the same way on
-            // every attempt, and the call is not made again.
-            var error = RecordedError.From(exception);
-            await CompleteAsync(slot, StepStatus.Failed, resultJson: null, error, startedAt);
-            throw new StepFailedException(slot.Name, error, exception);
+            // The call took effect, but its output cannot be stored, so the journal cannot say what
+            // the call did. A failed step would invite another call, so the run stops with an
+            // unknown outcome instead, and a person settles it.
+            var error = RecordedError.From(exception) with { Message = $"The call took effect, but its output cannot be stored: {exception.Message}" };
+            return await StopWithUnknownOutcomeAsync<TOutput>(slot, error, startedAt, exception);
         }
 
         await CompleteAsync(slot, StepStatus.Completed, outputJson, error: null, startedAt);
 
-        return output;
+        return recordedOutput;
     }
 
     // CancellationToken.None, because the outcome of a call must be recorded even when the host is

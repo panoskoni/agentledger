@@ -75,6 +75,26 @@ public class WorkflowContextTests
         mailsSent.ShouldBe(1);
     }
 
+    // A loose object reads back as a JsonElement on a replay. The first attempt must return the
+    // same, or the workflow could take another branch after a resume.
+    [Fact]
+    public async Task StepAsync_GivenAnObjectResult_ShouldReturnWhatAReplayReturns()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<int, string>("loose", async (context, _, token) =>
+        {
+            var value = await context.StepAsync<object>("read-count", _ => Task.FromResult<object>(42), token);
+            return value.GetType().Name;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, 1, TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().OutputJson.ShouldBe(JsonSerializer.Serialize(nameof(JsonElement)));
+    }
+
     // Loops call the same step name again; every call needs its own place in the journal.
     [Fact]
     public async Task StepAsync_GivenARepeatedName_ShouldNumberTheOccurrences()
@@ -427,6 +447,34 @@ public class WorkflowContextTests
         tool.Checks.ShouldBeEmpty();
     }
 
+    // A call that took effect but whose output cannot be stored must not look failed: a failed step
+    // invites another call, so the run stops with an unknown outcome.
+    [Fact]
+    public async Task CallToolAsync_GivenAnOutputThatCannotBeStored_ShouldStopTheRunWithAnUnknownOutcome()
+    {
+        // Arrange
+        var calls = 0;
+        var tool = new DelegateTool<string, OrderNode>("create-order", ToolPolicy.NeverRetried, (orderId, _, _) =>
+        {
+            calls++;
+            var order = new OrderNode(orderId);
+            order.Next = order;
+            return Task.FromResult(order);
+        });
+        var workflow = new DelegateWorkflow<string, OrderNode>("creating", (context, input, token) => context.CallToolAsync(tool, input, token));
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, "order-1", TestToken);
+
+        // Assert
+        var run = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.OutcomeUnknown);
+        run.Error.ShouldNotBeNull().Message.ShouldContain("took effect");
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().Status.ShouldBe(StepStatus.OutcomeUnknown);
+        calls.ShouldBe(1);
+    }
+
     // A call that hangs would keep a run busy for ever; the timeout of the budget ends it, and for
     // a tool that is never retried the outcome is then unknown.
     [Fact]
@@ -567,6 +615,40 @@ public class WorkflowContextTests
         run.Status.ShouldBe(RunStatus.Completed);
         run.OutputJson.ShouldBe(JsonSerializer.Serialize("The order qualifies for a refund.|refund|order-1"));
         chatClient.Requests.ShouldBe(1);
+    }
+
+    // The arguments of a tool request read back as JsonElement on a replay. The first attempt must
+    // see the same types, or the workflow could take another branch after a resume.
+    [Fact]
+    public async Task CallModelAsync_GivenANumericArgument_ShouldReturnTheSameTypesOnEveryAttempt()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 0);
+        var argumentTypes = new List<string>();
+        var chatClient = new FakeChatClient().Answer(new ChatResponse(new ChatMessage(ChatRole.Assistant,
+            [new FunctionCallContent("call-1", "refund", new Dictionary<string, object?> { ["amount"] = 25 })])));
+        var workflow = new DelegateWorkflow<string, int>("reading-amount", async (context, input, token) =>
+        {
+            _lastRunId = context.RunId;
+            var response = await context.CallModelAsync("read-request", chatClient, [new ChatMessage(ChatRole.User, input)], cancellationToken: token);
+            var amount = response.Messages.SelectMany(message => message.Contents).OfType<FunctionCallContent>().Single().Arguments!["amount"];
+            argumentTypes.Add(amount!.GetType().Name);
+            await context.StepAsync("after-the-model", stepToken =>
+            {
+                crashPlan.CrashIfDue(0, stepToken);
+                return Task.FromResult(true);
+            }, token);
+
+            return argumentTypes.Count;
+        });
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.StartAsync(workflow, "Please refund order-1.", crashPlan.HostStopping));
+
+        // Act
+        await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        argumentTypes.ShouldBe([nameof(JsonElement), nameof(JsonElement)]);
     }
 
     // A rate limit or a 5xx of the provider passes; a model call is safe to retry, so the budget
@@ -711,6 +793,14 @@ public class WorkflowContextTests
     }
 
     #endregion
+
+    // An output that refers to itself, which JSON cannot store.
+    private sealed class OrderNode(string orderId)
+    {
+        public string OrderId { get; } = orderId;
+
+        public OrderNode? Next { get; set; }
+    }
 
     // A workflow that charges one order with the tool, and remembers the id of its run, so a test
     // can resume a run whose start was stopped before it returned the id.
