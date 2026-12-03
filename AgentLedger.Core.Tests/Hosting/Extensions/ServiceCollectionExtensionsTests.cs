@@ -1,6 +1,7 @@
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
+using AgentLedger.Common.Models;
 using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Workflows;
 using AgentLedger.Core.Services;
@@ -15,6 +16,11 @@ namespace AgentLedger.Core.Tests.Hosting.Extensions;
 
 public class ServiceCollectionExtensionsTests
 {
+    private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+
+    // Every call passes the test's token, so a cancelled test run stops quickly.
+    private static CancellationToken TestToken => TestContext.Current.CancellationToken;
+
     #region AddAgentLedger
 
     // A host that registers nothing still needs a clock, because expiry and timeouts read it.
@@ -115,6 +121,21 @@ public class ServiceCollectionExtensionsTests
         provider.GetRequiredService<IWorkflowCatalog>().ShouldNotBeNull();
     }
 
+    // A host without logging, such as a small console tool, must still get a runner.
+    [Fact]
+    public void AddAgentLedger_GivenNoLoggingRegistered_ShouldResolveTheRunner()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+
+        // Act
+        services.AddAgentLedger();
+
+        // Assert
+        using var provider = services.BuildServiceProvider(validateScopes: true);
+        provider.GetRequiredService<IWorkflowRunner>().ShouldBeOfType<WorkflowRunner>();
+    }
+
     // A host that brings its own store, such as the PostgreSQL store, must keep it.
     [Fact]
     public void AddAgentLedger_GivenAStoreRegisteredBefore_ShouldKeepThatStore()
@@ -139,7 +160,7 @@ public class ServiceCollectionExtensionsTests
     // A run is resumed by the name stored on it, so the catalog must find a registered workflow by
     // that name.
     [Fact]
-    public void AddAgentLedgerWorkflow_GivenAWorkflow_ShouldLetTheCatalogFindItByName()
+    public async Task AddAgentLedgerWorkflow_GivenAWorkflow_ShouldLetTheCatalogFindItByName()
     {
         // Arrange
         var services = new ServiceCollection().AddLogging().AddAgentLedger();
@@ -150,13 +171,14 @@ public class ServiceCollectionExtensionsTests
         services.AddAgentLedgerWorkflow<CountingWorkflow>();
 
         // Assert
-        using var provider = services.BuildServiceProvider();
-        provider.GetRequiredService<IWorkflowCatalog>().FindWorkflow(CountingWorkflow.WorkflowName).ShouldBeOfType<CountingWorkflow>();
+        await using var provider = services.BuildServiceProvider();
+        await using var workflowScope = (await provider.GetRequiredService<IWorkflowCatalog>().CreateWorkflowScopeAsync(CountingWorkflow.WorkflowName, TestToken)).ShouldNotBeNull();
+        workflowScope.Workflow.ShouldBeOfType<CountingWorkflow>();
     }
 
     // A name that no workflow uses means "not registered", which the runner reports with its own code.
     [Fact]
-    public void AddAgentLedgerWorkflow_GivenAnUnknownName_ShouldLetTheCatalogReturnNull()
+    public async Task AddAgentLedgerWorkflow_GivenAnUnknownName_ShouldLetTheCatalogReturnNull()
     {
         // Arrange
         var services = new ServiceCollection().AddLogging().AddAgentLedger();
@@ -167,8 +189,36 @@ public class ServiceCollectionExtensionsTests
         services.AddAgentLedgerWorkflow<CountingWorkflow>();
 
         // Assert
-        using var provider = services.BuildServiceProvider();
-        provider.GetRequiredService<IWorkflowCatalog>().FindWorkflow("unknown").ShouldBeNull();
+        await using var provider = services.BuildServiceProvider();
+        (await provider.GetRequiredService<IWorkflowCatalog>().CreateWorkflowScopeAsync("unknown", TestToken)).ShouldBeNull();
+    }
+
+    // A workflow usually depends on scoped services such as a DbContext. Every resume must create it
+    // in its own scope and dispose the scope afterwards, or the dependencies pile up in the root
+    // container for the life of the host.
+    [Fact]
+    public async Task AddAgentLedgerWorkflow_GivenAScopedDependency_ShouldResumeTheRunAndDisposeTheDependency()
+    {
+        // Arrange
+        var lifetimes = new DependencyLifetimes();
+        var services = new ServiceCollection().AddAgentLedger();
+        services.AddSingleton(lifetimes);
+        services.AddScoped<ScopedDependency>();
+        services.AddAgentLedgerWorkflow<ScopedWorkflow>();
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+        var runId = Guid.CreateVersion7(s_startTime);
+        await provider.GetRequiredService<IJournalStore>().CreateRunAsync(
+            new WorkflowRun(runId, ScopedWorkflow.WorkflowName, "1", RunStatus.Running, OutputJson: null, Error: null, s_startTime, s_startTime),
+            TestToken);
+
+        // Act
+        var run = await provider.GetRequiredService<IWorkflowRunner>().ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("1");
+        lifetimes.Created.ShouldBeGreaterThan(0);
+        lifetimes.Disposed.ShouldBe(lifetimes.Created);
     }
 
     // A class that is not a workflow could never be resumed, so the registration itself must fail.
@@ -198,7 +248,7 @@ public class ServiceCollectionExtensionsTests
 
     // Two workflows under one name would make every resume a guess.
     [Fact]
-    public void AddAgentLedgerWorkflow_GivenTwoWorkflowsWithOneName_ShouldLetTheCatalogThrowWorkflowNameDuplicated()
+    public async Task AddAgentLedgerWorkflow_GivenTwoWorkflowsWithOneName_ShouldLetTheCatalogThrowWorkflowNameDuplicated()
     {
         // Arrange
         var services = new ServiceCollection().AddLogging().AddAgentLedger();
@@ -210,8 +260,8 @@ public class ServiceCollectionExtensionsTests
         services.AddAgentLedgerWorkflow<SecondCountingWorkflow>();
 
         // Assert
-        using var provider = services.BuildServiceProvider();
-        var exception = Should.Throw<AgentLedgerException>(() => provider.GetRequiredService<IWorkflowCatalog>().FindWorkflow(CountingWorkflow.WorkflowName));
+        await using var provider = services.BuildServiceProvider();
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => provider.GetRequiredService<IWorkflowCatalog>().CreateWorkflowScopeAsync(CountingWorkflow.WorkflowName, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNameDuplicated);
     }
 
@@ -225,6 +275,47 @@ public class ServiceCollectionExtensionsTests
         public Task<int> RunAsync(IWorkflowContext context, int input, CancellationToken cancellationToken = default)
         {
             return Task.FromResult(input);
+        }
+    }
+
+    // Counts how many scoped dependencies were created and disposed.
+    private sealed class DependencyLifetimes
+    {
+        public int Created;
+        public int Disposed;
+    }
+
+    // A scoped dependency, the way a DbContext is registered.
+    private sealed class ScopedDependency : IDisposable
+    {
+        private readonly DependencyLifetimes _lifetimes;
+
+        public ScopedDependency(DependencyLifetimes lifetimes)
+        {
+            _lifetimes = lifetimes;
+            Interlocked.Increment(ref _lifetimes.Created);
+        }
+
+        public bool IsDisposed { get; private set; }
+
+        public void Dispose()
+        {
+            IsDisposed = true;
+            Interlocked.Increment(ref _lifetimes.Disposed);
+        }
+    }
+
+    // A workflow that depends on a scoped service and returns its input only while the service is
+    // still usable.
+    private sealed class ScopedWorkflow(ScopedDependency dependency) : IWorkflow<int, int>
+    {
+        public const string WorkflowName = "scoped";
+
+        public string Name => WorkflowName;
+
+        public async Task<int> RunAsync(IWorkflowContext context, int input, CancellationToken cancellationToken = default)
+        {
+            return await context.StepAsync("use-dependency", _ => Task.FromResult(dependency.IsDisposed ? 0 : input), cancellationToken);
         }
     }
 

@@ -310,7 +310,7 @@ public class WorkflowRunnerTests
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeAsync(workflow.LastRunId, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
-        emptyCatalog.Received(1).FindWorkflow(Arg.Is<string>(name => name == CountingWorkflow.WorkflowName));
+        _ = emptyCatalog.Received(1).CreateWorkflowScopeAsync(Arg.Is<string>(name => name == CountingWorkflow.WorkflowName), Arg.Any<CancellationToken>());
         (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
     }
 

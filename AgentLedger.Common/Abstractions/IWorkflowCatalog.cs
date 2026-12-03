@@ -1,3 +1,5 @@
+using AgentLedger.Common.Models;
+
 namespace AgentLedger.Common.Abstractions;
 
 /// <summary>
@@ -6,9 +8,12 @@ namespace AgentLedger.Common.Abstractions;
 public interface IWorkflowCatalog
 {
     /// <summary>
-    /// Returns an instance of the workflow registered under <paramref name="name"/>, or <c>null</c>
-    /// when no workflow has the name.
+    /// Creates the workflow registered under <paramref name="name"/> for one execution of a run, or
+    /// returns <c>null</c> when no workflow has the name.
     /// </summary>
-    /// <returns>An object that implements <see cref="IWorkflow{TInput, TOutput}"/>.</returns>
-    object? FindWorkflow(string name);
+    /// <remarks>
+    /// The runner disposes the returned scope once the execution ends, and with it the services the
+    /// workflow was created with.
+    /// </remarks>
+    Task<WorkflowScope?> CreateWorkflowScopeAsync(string name, CancellationToken cancellationToken = default);
 }

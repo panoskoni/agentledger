@@ -6,6 +6,7 @@ using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
 using AgentLedger.Core.Helpers;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AgentLedger.Core.Services;
 
@@ -16,10 +17,13 @@ public class WorkflowRunner(
     IJournalStore journal,
     IWorkflowCatalog catalog,
     TimeProvider timeProvider,
-    ILogger<WorkflowRunner> logger) : IWorkflowRunner
+    ILogger<WorkflowRunner>? logger = null) : IWorkflowRunner
 {
     private static readonly MethodInfo s_resumeTypedMethod =
         typeof(WorkflowRunner).GetMethod(nameof(ResumeTypedAsync), BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    // Logging is optional: a host that registers no logging gets a runner that logs nothing.
+    private readonly ILogger _logger = logger ?? NullLogger<WorkflowRunner>.Instance;
 
     // The runs this runner executes right now. Two callers that execute one run at once would both
     // run its next step, so the second caller is refused until runs get leases across hosts.
@@ -45,7 +49,7 @@ public class WorkflowRunner(
         try
         {
             await journal.CreateRunAsync(run, cancellationToken);
-            logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
+            _logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
 
             await ExecuteAsync(workflow, run, input, recordedSteps: [], cancellationToken);
         }
@@ -102,13 +106,15 @@ public class WorkflowRunner(
             return run;
         }
 
-        var workflow = catalog.FindWorkflow(run.WorkflowName)
+        // Disposed when the execution ends, together with the services the workflow was created with.
+        await using var workflowScope = await catalog.CreateWorkflowScopeAsync(run.WorkflowName, cancellationToken)
             ?? throw new AgentLedgerException(
                 ErrorCodes.WorkflowNotRegistered,
                 $"No workflow is registered under the name '{run.WorkflowName}', so run {runId} cannot be resumed.");
+        var workflow = workflowScope.Workflow;
 
         var recordedSteps = await journal.GetStepsAsync(runId, cancellationToken);
-        logger.LogInformation(
+        _logger.LogInformation(
             "Resuming run {RunId} of workflow {WorkflowName} after {StepCount} recorded steps.",
             run.RunId,
             run.WorkflowName,
@@ -155,7 +161,7 @@ public class WorkflowRunner(
             // The host is stopping. Nothing is marked failed while it stops, because an error during
             // a shutdown is often caused by the shutdown itself; the run stays running, and the next
             // resume continues after its last recorded step and decides.
-            logger.LogInformation("Run {RunId} of workflow {WorkflowName} stopped before it finished; it resumes after its last recorded step.", run.RunId, run.WorkflowName);
+            _logger.LogInformation("Run {RunId} of workflow {WorkflowName} stopped before it finished; it resumes after its last recorded step.", run.RunId, run.WorkflowName);
             if (exception is OperationCanceledException)
             {
                 throw;
@@ -180,11 +186,11 @@ public class WorkflowRunner(
 
         if (failure is null)
         {
-            logger.LogInformation("Run {RunId} of workflow {WorkflowName} completed.", run.RunId, run.WorkflowName);
+            _logger.LogInformation("Run {RunId} of workflow {WorkflowName} completed.", run.RunId, run.WorkflowName);
         }
         else
         {
-            logger.LogWarning(failure, "Run {RunId} of workflow {WorkflowName} failed.", run.RunId, run.WorkflowName);
+            _logger.LogWarning(failure, "Run {RunId} of workflow {WorkflowName} failed.", run.RunId, run.WorkflowName);
         }
     }
 }

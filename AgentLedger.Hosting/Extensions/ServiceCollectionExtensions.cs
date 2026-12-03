@@ -28,7 +28,8 @@ public static class ServiceCollectionExtensions
     ///   was registered.
     /// - The journal store is the in-memory store unless the host registered another one first;
     ///   the in-memory store loses every run when the process ends.
-    /// - Logging comes from the host; a generic host and a web host register it already.
+    /// - Logging comes from the host when it registers it, as a generic host and a web host do;
+    ///   without it the runner logs nothing.
     /// </remarks>
     /// <param name="services">The host's service collection.</param>
     /// <returns>The same service collection, so calls can be chained.</returns>
@@ -48,7 +49,13 @@ public static class ServiceCollectionExtensions
     /// Registers a workflow, so its runs can be started and resumed by name.
     /// </summary>
     /// <remarks>
-    /// The workflow is resolved as a transient service whenever a run of it is resumed.
+    /// - Every resume creates the workflow in a new service scope and disposes the scope when the
+    ///   execution ends, so a workflow can depend on scoped services such as a <c>DbContext</c>.
+    /// - The workflow is registered as a transient service. A class that the host registered before
+    ///   this call keeps its own lifetime; a singleton or scoped workflow would share its fields
+    ///   between runs, so keep workflows transient.
+    /// - The catalog creates every registered workflow once, on first use, to learn its name, and
+    ///   fails with <c>AGLC0101-03</c> when two workflows share a name.
     /// </remarks>
     /// <typeparam name="TWorkflow">A class that implements <see cref="IWorkflow{TInput, TOutput}"/>.</typeparam>
     /// <param name="services">The host's service collection.</param>
