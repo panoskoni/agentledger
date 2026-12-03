@@ -12,6 +12,10 @@ finishes the run without paying the refund a second time.
    instead of paying again.
 5. Fails unless the run completed and the payment API holds exactly one charge for it.
 
+The refund agent only accepts access tokens of Duende's demo IdentityServer, so the script signs in
+there as a machine, with the client credentials of the public demo client, and calls the agent with
+that token; the run belongs to that client.
+
 The services keep running afterwards, so the run and its traces can be looked at; stop them with
 "docker compose down".
 #>
@@ -19,6 +23,12 @@ The services keep running afterwards, so the run and its traces can be looked at
 param(
     [string] $AgentUrl = "http://127.0.0.1:8080",
     [string] $PaymentsUrl = "http://127.0.0.1:8081",
+
+    # The public demo client of the Duende demo IdentityServer; Duende publishes this secret, it
+    # protects nothing.
+    [string] $Authority = "https://demo.duendesoftware.com",
+    [string] $ClientId = "interactive.confidential",
+    [string] $ClientSecret = "secret",
 
     # The lease of the crashed host must expire (30 seconds) and the resumer must look again
     # (every 10 seconds); 3 minutes leaves room for a slow machine.
@@ -65,8 +75,10 @@ function Test-AgentRunning {
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
+    # The refund agent, what it needs and the dashboard for its traces; the demo does not use the
+    # portal.
     Write-Host "Starting the sample..."
-    docker compose up --detach --build --wait
+    docker compose up --detach --build --wait refund-agent dashboard
     if ($LASTEXITCODE -ne 0) {
         throw "docker compose up failed."
     }
@@ -74,8 +86,13 @@ try {
     Wait-Until "the refund agent" { (Invoke-RestMethod "$AgentUrl/health").status -eq "Healthy" }
     Wait-Until "the payment API" { (Invoke-RestMethod "$PaymentsUrl/health").status -eq "Healthy" }
 
+    $tokenRequest = @{ grant_type = "client_credentials"; client_id = $ClientId; client_secret = $ClientSecret; scope = "api" }
+    $token = (Invoke-RestMethod -Method Post "$Authority/connect/token" -ContentType "application/x-www-form-urlencoded" -Body $tokenRequest).access_token
+    $headers = @{ Authorization = "Bearer $token" }
+    Write-Host "Signed in at $Authority as the client $ClientId."
+
     $request = @{ text = "Please refund 60 EUR for order-1002, the parcel arrived empty." } | ConvertTo-Json
-    $runId = (Invoke-RestMethod -Method Post "$AgentUrl/refunds" -ContentType "application/json" -Body $request).runId
+    $runId = (Invoke-RestMethod -Method Post "$AgentUrl/refunds" -Headers $headers -ContentType "application/json" -Body $request).runId
     $idempotencyKey = "${runId}:pay-refund"
     Write-Host "Asked for a refund of order-1002; run $runId."
 
@@ -91,8 +108,8 @@ try {
 
     # Waits until the run leaves Running, so a run that ends otherwise fails the demo at once, with
     # its status, instead of after the timeout.
-    Wait-Until "run $runId to finish" { (Invoke-RestMethod "$AgentUrl/refunds/$runId").status -ne "Running" }
-    $run = Invoke-RestMethod "$AgentUrl/refunds/$runId"
+    Wait-Until "run $runId to finish" { (Invoke-RestMethod "$AgentUrl/refunds/$runId" -Headers $headers).status -ne "Running" }
+    $run = Invoke-RestMethod "$AgentUrl/refunds/$runId" -Headers $headers
     $charges = @((Invoke-RestMethod "$PaymentsUrl/charges?idempotencyKey=$idempotencyKey"))
 
     if ($run.status -ne "Completed" -or $run.result.outcome -ne "Refunded" -or $charges.Count -ne 1) {
