@@ -19,7 +19,13 @@ This document records the decisions behind AgentLedger and the alternatives that
 14. [Branches, issues and releases](#14-branches-issues-and-releases)
 
 ## 1. Purpose
-An agent workflow chains model calls and tool calls, and any of them can fail halfway: a process restarts during a deployment, a tool call times out, a host runs out of memory. Most agent frameworks then either start the run again, which repeats work that already happened (a second refund, a second email), or drop the run. AgentLedger writes each step of a run to a journal before the next step starts, so a run that stops resumes where it stopped and a finished step is never executed twice.
+An agent workflow chains model calls and tool calls, and any of them can fail halfway: a process restarts during a deployment, a tool call times out, a host runs out of memory. Most agent frameworks then either start the run again, which repeats work that already happened (a second refund, a second email), or drop the run.
+
+**Decision:** AgentLedger writes each step of a run to a journal, so a run that stops resumes where it stopped. A step that finished is never executed again. A step that was interrupted in the middle of a call that is not safe to repeat is checked or reported as an unknown outcome, and never repeated blindly (section 5).
+
+**Alternatives considered:**
+- **Leave retries and deduplication to each tool:** rejected, because every tool author would solve the same problem again, and a crash between a call and its result is invisible to the tool.
+- **An existing workflow engine such as Temporal or Durable Functions:** rejected for this library, because each brings a server or a hosting model of its own, while AgentLedger fits into the host and the database a team already runs.
 
 ## 2. A library and a sample host
 **Decision:** AgentLedger ships as NuGet packages. `AgentLedger.Samples.RefundAgent` shows them in an ASP.NET Core host.
@@ -28,7 +34,7 @@ An agent workflow chains model calls and tool calls, and any of them can fail ha
 - **A hosted service with its own API:** rejected, because it forces a deployment model on every user; a library fits into the host a team already runs.
 
 ## 3. Workflows as plain async methods
-**Decision:** a workflow is an async C# method. Every side effect runs inside a named step, and the result of the step is written to the journal before the method continues. On resume, the method runs again from the start and every finished step returns its recorded result instead of running. The code between steps must therefore be deterministic: no clock, no random values and no I/O outside a step.
+**Decision:** a workflow is an async C# method. Every side effect runs inside a named step, and the result of the step is written to the journal before the method continues. On resume, the method runs again from the start and every finished step returns its recorded result instead of running. A step that calls a tool which is not safe to retry also writes a `Started` record before the call (section 5). The code between steps must therefore be deterministic: no clock, no random values and no I/O outside a step.
 
 **Alternatives considered:**
 - **A declarative graph of nodes and edges:** rejected, because it needs a second language for control flow that C# already has, and it is harder to read and to debug.
@@ -42,14 +48,18 @@ An agent workflow chains model calls and tool calls, and any of them can fail ha
 - **One provider's SDK:** rejected, because it ties every user to that provider.
 
 ## 5. Tool safety
-**Decision:** every tool declares how it behaves on a retry:
+**Decision:** every tool declares how it behaves on a retry, and the journal records the start of a call before the call is made:
 - **Safe to retry:** a read, or a write that the target deduplicates with an idempotency key. It is retried within the step's retry budget.
 - **Never retried:** a write that the target does not deduplicate. A timeout or a 5xx is recorded as an unknown outcome, and the run stops with that status instead of calling the tool again.
 - **Checkable:** a write that is never retried but can be looked up afterwards. A timeout or a 5xx is recorded as an unknown outcome, and the tool's check decides whether the write happened.
+- **Write-ahead record:** before a tool that is not safe to retry is called, the journal records a `Started` entry with the step's idempotency key. A step that has a `Started` entry but no result when the run resumes was interrupted in the middle of the call, so its outcome is unknown: a checkable tool runs its check, and any other tool stops the run with the unknown-outcome status.
+
+Together these rules make every step effectively once: a finished step is never executed again, and an interrupted step is resolved by a check or by a person, never by a blind repeat.
 
 **Alternatives considered:**
 - **Retry every failed call:** rejected, because a timeout does not mean the call failed; retrying a payment after a timeout can pay twice.
 - **Never retry anything:** rejected, because a transient failure on a read would stop a run that could have finished.
+- **Record only the result, after the call:** rejected, because a crash between the call and the record leaves no trace, and the resumed run repeats the call.
 
 ## 6. Human approvals
 **Decision:** a step can wait for a human approval. The run is stored while it waits, resumes when the approval arrives through the API, and expires after a configured time with an explicit status.
