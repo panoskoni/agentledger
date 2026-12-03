@@ -10,7 +10,8 @@ public enum StepStatus
 {
     /// <summary>
     /// The step's call started and has no result yet. Written only before a call to a tool that is
-    /// not safe to retry, so a resumed run can tell an interrupted call from one that never started.
+    /// not safe to retry, so a resumed run can tell an interrupted call from one that never started;
+    /// the outcome replaces it once the call ends.
     /// </summary>
     Started = 0,
 
@@ -22,5 +23,11 @@ public enum StepStatus
     /// <summary>
     /// The step threw; the error is stored on the step.
     /// </summary>
-    Failed = 2
+    Failed = 2,
+
+    /// <summary>
+    /// The call of a tool that is not safe to retry ended without an answer, and no check could
+    /// tell whether it took effect; the error is stored on the step.
+    /// </summary>
+    OutcomeUnknown = 3
 }

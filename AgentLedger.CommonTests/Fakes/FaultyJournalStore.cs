@@ -14,6 +14,7 @@ namespace AgentLedger.CommonTests.Fakes;
 public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
 {
     private string? _failingStepName;
+    private string? _failingCompletionName;
     private RunStatus? _failingRunStatus;
 
     /// <summary>
@@ -22,6 +23,14 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     public void FailNextAppendOf(string stepName)
     {
         _failingStepName = stepName;
+    }
+
+    /// <summary>
+    /// Fails the next completion of the started step with this name.
+    /// </summary>
+    public void FailNextCompletionOf(string stepName)
+    {
+        _failingCompletionName = stepName;
     }
 
     /// <summary>
@@ -67,6 +76,17 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
         }
 
         return inner.AppendStepAsync(step, cancellationToken);
+    }
+
+    public Task CompleteStepAsync(StepRecord step, CancellationToken cancellationToken = default)
+    {
+        if (step.Name == _failingCompletionName)
+        {
+            _failingCompletionName = null;
+            return Task.FromException(LostConnection());
+        }
+
+        return inner.CompleteStepAsync(step, cancellationToken);
     }
 
     private static IOException LostConnection()

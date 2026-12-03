@@ -105,6 +105,35 @@ public sealed class InMemoryJournalStore : IJournalStore
         return Task.CompletedTask;
     }
 
+    public Task CompleteStepAsync(StepRecord step, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+
+        lock (_lock)
+        {
+            if (!_steps.TryGetValue(step.RunId, out var steps))
+            {
+                throw RunNotFound(step.RunId);
+            }
+
+            // The check and the replacement happen under the same lock, so two writers can never
+            // both record the outcome of one call.
+            if (step.Sequence < 0
+                || step.Sequence >= steps.Count
+                || steps[step.Sequence] is not { Status: StepStatus.Started } started
+                || !string.Equals(started.Name, step.Name, StringComparison.Ordinal))
+            {
+                throw new AgentLedgerException(
+                    ErrorCodes.StepNotStarted,
+                    $"Run {step.RunId} has no started step '{step.Name}' at position {step.Sequence}; another writer recorded its outcome first.");
+            }
+
+            steps[step.Sequence] = step;
+        }
+
+        return Task.CompletedTask;
+    }
+
     private static AgentLedgerException RunNotFound(Guid runId)
     {
         return new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
