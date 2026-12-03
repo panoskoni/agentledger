@@ -32,7 +32,7 @@ internal sealed class RunEntityConfiguration : IEntityTypeConfiguration<RunEntit
         builder.Property(run => run.LeaseExpiresAt).HasColumnName("lease_expires_at");
         builder.Property(run => run.FencingToken).HasColumnName("fencing_token");
 
-        // The resumer looks only for running runs and waiting runs, oldest first; finished runs,
+        // The resumer looks only for running runs and waiting runs, least recently updated first; finished runs,
         // which are most rows over time, stay out of the index.
         builder.HasIndex(run => new { run.Status, run.UpdatedAt })
             .HasDatabaseName("ix_runs_open")

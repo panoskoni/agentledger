@@ -91,7 +91,7 @@ public interface IJournalStore
 
     /// <summary>
     /// Claims up to <paramref name="maxCount"/> runs that need a host and have no live lease at
-    /// <paramref name="now"/>, oldest first, for a resumer: running runs, and waiting runs whose
+    /// <paramref name="now"/>, least recently updated first, for a resumer: running runs, and waiting runs whose
     /// deadline passed, which the resumer ends as expired.
     /// </summary>
     /// <remarks>

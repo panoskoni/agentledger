@@ -40,7 +40,9 @@ internal sealed class WorkflowResumer(
                     // Neither the claim nor the slots take the stopping token: a claim cancelled
                     // after its update committed, or a loop left halfway, would hold leases that
                     // nothing releases until they expire. Every claimed lease reaches ResumeAsync,
-                    // which gives it back at once when the host is stopping.
+                    // which gives it back at once when the host is stopping. A claim that the
+                    // database holds past the shutdown timeout of the host leaves its leases to
+                    // expire, as after a crash.
                     var leases = await journal.ClaimRunsAsync(runner.Owner, timeProvider.GetUtcNow(), runner.LeaseDuration, freeSlots, CancellationToken.None);
                     foreach (var lease in leases)
                     {

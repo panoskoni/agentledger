@@ -51,8 +51,8 @@ public class WorkflowRunner : IWorkflowRunner
         _logger = logger ?? NullLogger<WorkflowRunner>.Instance;
         _options = options ?? new WorkflowRunnerOptions();
 
-        // At most half the lease, so one renewal that fails or comes late still leaves a second one
-        // before the lease expires.
+        // At most half the lease, so after one renewal that fails, the next one comes no later than
+        // about when the lease expires; the default of a third leaves a margin before it.
         if (_options.HeartbeatInterval <= TimeSpan.Zero || _options.HeartbeatInterval > _options.LeaseDuration / 2)
         {
             throw new ArgumentOutOfRangeException(
@@ -314,7 +314,7 @@ public class WorkflowRunner : IWorkflowRunner
         // The run is set running before the step gets its decision. A store that fails between the
         // two writes leaves a running run whose step still waits, so the next resume stores it as
         // waiting again and the decision can be sent again; the other order would leave a waiting
-        // run whose step has its decision, which no call could move on.
+        // run whose step has its decision, which no call could move on before its deadline.
         var running = run with { Status = RunStatus.Running, WaitUntil = null, UpdatedAt = now };
         await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(running, lease.FencingToken, CancellationToken.None), $"the state of run {run.RunId}");
 

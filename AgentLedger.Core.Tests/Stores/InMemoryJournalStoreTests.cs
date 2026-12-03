@@ -88,7 +88,7 @@ public class InMemoryJournalStoreTests
         afterTheDeadline.ShouldHaveSingleItem().RunId.ShouldBe(s_runId);
     }
 
-    // A resumer must get the running runs nobody holds, oldest first and no more than it asked for;
+    // A resumer must get the running runs nobody holds, least recently updated first and no more than it asked for;
     // a run under a live lease or a finished run is none of its business.
     [Fact]
     public async Task ClaimRunsAsync_ShouldClaimOnlyRunningRunsWithoutALiveLeaseUpToTheMaximum()

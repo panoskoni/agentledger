@@ -33,7 +33,7 @@ public enum StepStatus
 
     /// <summary>
     /// The step waits for a person to approve or reject it, until <see cref="StepRecord.WaitUntil"/>;
-    /// the request is stored as its result until the decision replaces it.
+    /// the request is kept in <see cref="StepRecord.Request"/>, and the decision is stored as its result.
     /// </summary>
     Waiting = 4,
 
