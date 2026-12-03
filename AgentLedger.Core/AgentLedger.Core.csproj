@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <PackageId>AgentLedger.Core</PackageId>
-    <Description>The AgentLedger engine: the step journal, run resume and the retry rules for model and tool calls.</Description>
+    <Description>The AgentLedger engine: the step journal, run resume, the retry rules for model and tool calls, and the traces and metrics of runs and steps.</Description>
   </PropertyGroup>
 
   <ItemGroup>
