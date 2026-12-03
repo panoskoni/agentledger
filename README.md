@@ -37,17 +37,36 @@ public class OrderConfirmationWorkflow(IOrderService orders, IMailService mail) 
 }
 ```
 
-The host registers AgentLedger and the workflow, then starts and resumes runs through `IWorkflowRunner`:
+The host registers AgentLedger and the workflow:
 
 ```csharp
 services.AddAgentLedger();
 services.AddAgentLedgerWorkflow<OrderConfirmationWorkflow>();
-
-var runId = await runner.StartAsync(workflow, orderId, cancellationToken);
-var run = await runner.ResumeAsync(runId, cancellationToken);
 ```
 
-A run that stopped halfway resumes after its last recorded step, so `look-up-order` does not run again when the host stopped before `send-confirmation`. The in-memory store keeps runs only while the process lives; the PostgreSQL store arrives with #4.
+A caller gets the runner and the workflow from the container, then starts and resumes runs through `IWorkflowRunner`:
+
+```csharp
+public class OrderConfirmationHandler(IWorkflowRunner runner, OrderConfirmationWorkflow workflow)
+{
+    public Task<Guid> ConfirmAsync(Guid orderId, CancellationToken cancellationToken)
+    {
+        return runner.StartAsync(workflow, orderId, cancellationToken);
+    }
+
+    public Task<WorkflowRun> ResumeAsync(Guid runId, CancellationToken cancellationToken)
+    {
+        return runner.ResumeAsync(runId, cancellationToken);
+    }
+}
+```
+
+- A run that stopped halfway resumes after its last recorded step, so `look-up-order` does not run again when the host stopped before `send-confirmation`.
+- `StartAsync` runs the workflow inline and returns the id once the run completes, fails or its host stops. It refuses a workflow that is not registered, because its run could never be resumed.
+- A step that throws fails with `StepFailedException`, on the first attempt and on every replay. A workflow may catch it and go on; one that does not fails with the error of the step.
+- A store that fails to write and a host that stops leave the run running, so it can be resumed; only the code of the workflow fails a run.
+- A run is executed by one caller at a time. The runner refuses a second call for a run it is executing; until the leases of #4, only one host may execute a run.
+- The in-memory store keeps runs only while the process lives; the PostgreSQL store arrives with #4.
 
 ## Local development
 ```powershell
@@ -61,7 +80,7 @@ The sample host then answers on `http://localhost:5000/health` with its status a
 
 | Project | Purpose |
 |---------|---------|
-| `AgentLedger.Common` | The contract: `IWorkflow`, `IWorkflowContext`, `IWorkflowRunner`, `IJournalStore`, the journal models, the error codes and `AgentLedgerException`. Tool authors and store implementers reference only this project. |
+| `AgentLedger.Common` | The contract: `IWorkflow`, `IWorkflowContext`, `IWorkflowRunner`, `IJournalStore`, `IWorkflowCatalog`, the journal models, the error codes, `AgentLedgerException` and `StepFailedException`. Tool authors and store implementers reference only this project. |
 | `AgentLedger.Core` | The engine: `WorkflowRunner`, the step replay and the in-memory journal store. |
 | `AgentLedger.Hosting` | Registration in a .NET host through `AddAgentLedger()` and `AddAgentLedgerWorkflow<TWorkflow>()`, and the background resumer from #4. |
 | `AgentLedger.Samples.RefundAgent` | An ASP.NET Core host that shows the library on a refund workflow. |

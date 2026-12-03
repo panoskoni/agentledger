@@ -11,9 +11,9 @@ How the tests are organised, named and run.
 ## Test projects
 | Project | What it covers |
 |---------|----------------|
-| `AgentLedger.Core.Tests` | The runner, the step replay and the in-memory store, including a stop before every step of a run (`ResumeAsync_GivenAStopBeforeAnyStep_ShouldRunEveryStepExactlyOnce`); the hosting registration; the dependency rules between the projects (`ProjectDependenciesTests`); and the error code register (`ErrorCodesTests`). |
+| `AgentLedger.Core.Tests` | The runner, the step replay and the in-memory store: a stop at the start of every step of a run (`ResumeAsync_GivenAStopAtTheStartOfEachStep_ShouldRunEveryStepExactlyOnce`), a record lost between a step and the journal, a store that fails to write, a host that stops before or during a step, a caught step failure on both attempts and two callers for one run. Also the hosting registration with a scope per execution, the dependency rules between the projects (`ProjectDependenciesTests`) and the error code register (`ErrorCodesTests`). |
 | `AgentLedger.Core.IntegrationTests` | From #4: the PostgreSQL store and the background resumer against a real database in Testcontainers. |
-| `AgentLedger.CommonTests` | Shared helpers: `CountingWorkflow`, `DelegateWorkflow`, `CrashPlan` (stops the host before a chosen step), `StepCounter` and `DictionaryWorkflowCatalog`. It contains no tests, so the scripts skip it. |
+| `AgentLedger.CommonTests` | Shared helpers: `CountingWorkflow`, `DelegateWorkflow`, `CrashPlan` (stops the host at the start of a chosen step), `FaultyJournalStore` (fails a chosen write once, the way a database fails for a moment), `StepCounter` and `DictionaryWorkflowCatalog`. It contains no tests, so the scripts skip it. |
 
 The folders inside a test project mirror the folders of the project under test.
 
