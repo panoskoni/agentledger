@@ -1,4 +1,50 @@
 {
   "format": "AGL, then C for a caller mistake or S for an internal failure, then a 4-digit error and a 2-digit variant, for example AGLC0101-01.",
-  "codes": []
+  "codes": [
+    {
+      "code": "AGLC0101-01",
+      "name": "WorkflowNotRegistered",
+      "description": "No workflow is registered under the name stored on the run. Register the workflow with AddAgentLedgerWorkflow<TWorkflow>() before resuming its runs."
+    },
+    {
+      "code": "AGLC0101-02",
+      "name": "WorkflowTypeInvalid",
+      "description": "A type registered as a workflow does not implement IWorkflow<TInput, TOutput>."
+    },
+    {
+      "code": "AGLC0101-03",
+      "name": "WorkflowNameDuplicated",
+      "description": "Two registered workflows use the same name, so a run could not tell them apart."
+    },
+    {
+      "code": "AGLC0201-01",
+      "name": "JournalMismatch",
+      "description": "The workflow code no longer matches the steps recorded in the journal, usually because the code changed while runs were unfinished."
+    },
+    {
+      "code": "AGLC0202-01",
+      "name": "StepResultUnreadable",
+      "description": "A recorded step result cannot be read as the type the step returns now, usually because the result type changed while runs were unfinished."
+    },
+    {
+      "code": "AGLC0301-01",
+      "name": "RunNotFound",
+      "description": "No run exists with the requested id."
+    },
+    {
+      "code": "AGLS0101-01",
+      "name": "StepPositionTaken",
+      "description": "Another writer already recorded a step at the same position of the run."
+    },
+    {
+      "code": "AGLS0101-02",
+      "name": "StepOutOfOrder",
+      "description": "A step was appended after a position that has no step yet, so the journal would have a gap."
+    },
+    {
+      "code": "AGLS0102-01",
+      "name": "UnexpectedStepState",
+      "description": "The journal holds a step in a state the replay cannot continue from."
+    }
+  ]
 }
