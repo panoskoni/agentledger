@@ -2,7 +2,6 @@ using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
-using AgentLedger.Core.Exceptions;
 using AgentLedger.Core.Helpers;
 
 namespace AgentLedger.Core.Services;
@@ -116,12 +115,13 @@ internal sealed class WorkflowContext(
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // The failure goes into the journal, so a resumed run fails with the same error
+            // The failure goes into the journal, so a resumed run gets the same StepFailedException
             // instead of running the step again. CancellationToken.None, because the record must
             // be written even when the host is stopping.
-            var failed = new StepRecord(RunId, sequence, stepName, StepStatus.Failed, ResultJson: null, RecordedError.From(exception), startedAt, timeProvider.GetUtcNow());
+            var error = RecordedError.From(exception);
+            var failed = new StepRecord(RunId, sequence, stepName, StepStatus.Failed, ResultJson: null, error, startedAt, timeProvider.GetUtcNow());
             await journal.AppendStepAsync(failed, CancellationToken.None);
-            throw;
+            throw new StepFailedException(stepName, error, exception);
         }
 
         // CancellationToken.None, because a step that finished must be recorded even when the host
@@ -144,7 +144,7 @@ internal sealed class WorkflowContext(
         return recorded.Status switch
         {
             StepStatus.Completed => JournalSerializer.Deserialize<TResult>(recorded.ResultJson, $"step '{recorded.Name}' of run {RunId}"),
-            StepStatus.Failed => throw new ReplayedStepFailureException(recorded.Error ?? new RecordedError("Unknown", "The step failed without a recorded error.")),
+            StepStatus.Failed => throw new StepFailedException(recorded.Name, recorded.Error ?? new RecordedError("Unknown", "The step failed without a recorded error.")),
             _ => throw new AgentLedgerException(
                 ErrorCodes.UnexpectedStepState,
                 $"Step '{recorded.Name}' of run {RunId} is {recorded.Status} in the journal, and this version replays only completed and failed steps.")

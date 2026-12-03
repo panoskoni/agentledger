@@ -3,7 +3,6 @@ using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
-using AgentLedger.Core.Exceptions;
 using AgentLedger.Core.Helpers;
 using Microsoft.Extensions.Logging;
 
@@ -121,7 +120,7 @@ public class WorkflowRunner(
         catch (Exception exception)
         {
             // A failed workflow is a normal outcome: it is recorded on the run and not thrown.
-            var error = exception is ReplayedStepFailureException replayed ? replayed.Error : RecordedError.From(exception);
+            var error = exception is StepFailedException stepFailure ? stepFailure.Error : RecordedError.From(exception);
             var failed = run with { Status = RunStatus.Failed, Error = error, UpdatedAt = timeProvider.GetUtcNow() };
             await journal.UpdateRunAsync(failed, CancellationToken.None);
             logger.LogWarning(exception, "Run {RunId} of workflow {WorkflowName} failed.", run.RunId, run.WorkflowName);

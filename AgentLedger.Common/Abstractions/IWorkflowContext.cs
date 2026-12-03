@@ -18,7 +18,9 @@ public interface IWorkflowContext
     ///   recorded as <c>name#2</c>, <c>name#3</c> and so on, so loops need no extra work.
     /// - On resume, the steps must come in the same order with the same names; otherwise the run
     ///   fails with <c>AGLC0201-01</c>, because the code changed after the run started.
-    /// - A step that throws is recorded as failed, and the run fails with it.
+    /// - A step whose action throws is recorded as failed and throws
+    ///   <see cref="Exceptions.StepFailedException"/>, on the first attempt and on every replay. A
+    ///   workflow may catch it and go on; one that does not fails with the error of the step.
     /// - A step whose host stops in the middle may run again on resume. Calls that must not run
     ///   twice get their own rules with tool safety.
     /// </remarks>

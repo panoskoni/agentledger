@@ -98,6 +98,53 @@ public class WorkflowContextTests
         run.Error.ShouldNotBeNull().Type.ShouldBe(typeof(InvalidOperationException).FullName);
     }
 
+    // A workflow may catch a failed step and go on. On replay the original exception no longer
+    // exists, so both attempts must throw the same type, or the resumed run takes another branch.
+    [Fact]
+    public async Task StepAsync_GivenAFailedStepThatTheWorkflowCatches_ShouldTakeTheSameBranchAfterAResume()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 0);
+        var runId = Guid.Empty;
+        var charges = 0;
+        var workflow = new DelegateWorkflow<int, string>("catching", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            string outcome;
+            try
+            {
+                await context.StepAsync<int>("charge", _ =>
+                {
+                    charges++;
+                    throw new InvalidOperationException("The card was declined.");
+                }, token);
+                outcome = "charged";
+            }
+            catch (StepFailedException exception)
+            {
+                outcome = $"declined: {exception.Error.Message}";
+            }
+
+            await context.StepAsync("notify", stepToken =>
+            {
+                crashPlan.CrashIfDue(0, stepToken);
+                return Task.FromResult(true);
+            }, token);
+
+            return outcome;
+        });
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.StartAsync(workflow, 1, crashPlan.HostStopping));
+
+        // Act
+        var run = await _sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("declined: The card was declined."));
+        charges.ShouldBe(1);
+    }
+
     // A result type that changed while a run was unfinished cannot be read back; the caller must
     // learn which step and why.
     [Fact]
