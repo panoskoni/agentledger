@@ -47,6 +47,7 @@ internal class ChargesHandler : BaseHandler
     ///   while the caller saw a timeout: the case a checkable tool settles with its check.
     /// - Every call is a new charge; the idempotency key is stored so a caller can look its charges
     ///   up, but it does not stop a second charge.
+    /// - The orders named in <c>FakePayments:OnTimeOrders</c> are always answered on time.
     /// </remarks>
     /// <response code="201">The charge was recorded.</response>
     /// <response code="400">The idempotency key, the order or the amount is missing.</response>
@@ -67,7 +68,8 @@ internal class ChargesHandler : BaseHandler
         }
 
         var charge = ledger.Charge(request.OrderId, request.Amount, idempotencyKey);
-        if (Random.Shared.NextDouble() < options.LateAnswerProbability)
+        var answersOnTime = options.OnTimeOrders.Contains(request.OrderId, StringComparer.OrdinalIgnoreCase);
+        if (!answersOnTime && Random.Shared.NextDouble() < options.LateAnswerProbability)
         {
             await Task.Delay(options.LateAnswerDelay, timeProvider, cancellationToken);
         }

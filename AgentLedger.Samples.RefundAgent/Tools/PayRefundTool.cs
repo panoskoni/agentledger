@@ -26,15 +26,13 @@ public sealed class PayRefundTool(PaymentsClient payments, CrashDemo crashDemo) 
 
     public async Task<PaymentReceipt> InvokeAsync(RefundPayment input, ToolCall call, CancellationToken cancellationToken = default)
     {
-        try
-        {
-            return await payments.ChargeAsync(input, call.IdempotencyKey, cancellationToken);
-        }
-        finally
-        {
-            // After the call, whether it answered or timed out, and before the journal records it.
-            crashDemo.CrashIfDue(input.OrderId);
-        }
+        var receipt = await payments.ChargeAsync(input, call.IdempotencyKey, cancellationToken);
+
+        // After the answer and before the tool returns it, so always before the journal records the
+        // call; the compose file makes the payment API answer the order of the demo on time.
+        crashDemo.CrashIfDue(input.OrderId);
+
+        return receipt;
     }
 
     public async Task<ToolCheck<PaymentReceipt>> CheckAsync(RefundPayment input, ToolCall call, CancellationToken cancellationToken = default)

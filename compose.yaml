@@ -37,6 +37,8 @@ services:
       context: .
       dockerfile: AgentLedger.Samples.FakePayments/Dockerfile
     environment:
+      # The charge of the crash demo is always answered on time, so the agent crashes after the answer.
+      FakePayments__OnTimeOrders__0: order-1002
       OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
     ports:
       - "8081:8080"

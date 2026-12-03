@@ -20,4 +20,10 @@ public sealed class FakePaymentsOptions
     // Longer than the 5-second timeout of the refund agent's payment tool, so the agent gives up
     // on the answer of a charge that took effect, which is the case the check exists for.
     public TimeSpan LateAnswerDelay { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Orders whose charges are always answered on time. The compose file names the order of the
+    /// crash demo, so the agent always gets the answer it crashes after.
+    /// </summary>
+    public string[] OnTimeOrders { get; init; } = [];
 }
