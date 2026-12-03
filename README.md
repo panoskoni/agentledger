@@ -1,6 +1,6 @@
 # AgentLedger
 
-AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. It is at milestone #1: the solution, the build settings and CI exist, and the engine arrives with the next milestones (see [TODOs](#todos)).
+AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. It is at milestone #2: runs, steps and resume work with the in-memory store, and retries, tool safety, the PostgreSQL store and tracing arrive with the next milestones (see [TODOs](#todos)).
 
 ## Table of contents
 - [Prerequisites](#prerequisites)
@@ -20,6 +20,35 @@ AgentLedger records every step of an AI agent workflow in a journal, so a run th
 ## Installation
 The packages are not published yet. Version `0.1.0` is planned with #5; until then, reference the projects directly.
 
+A workflow is a class whose side effects run in named steps:
+
+```csharp
+public class OrderConfirmationWorkflow(IOrderService orders, IMailService mail) : IWorkflow<Guid, string>
+{
+    public string Name => "order-confirmation";
+
+    public async Task<string> RunAsync(IWorkflowContext context, Guid orderId, CancellationToken cancellationToken = default)
+    {
+        var order = await context.StepAsync("look-up-order", token => orders.GetAsync(orderId, token), cancellationToken);
+        await context.StepAsync("send-confirmation", token => mail.SendConfirmationAsync(order, token), cancellationToken);
+
+        return order.Number;
+    }
+}
+```
+
+The host registers AgentLedger and the workflow, then starts and resumes runs through `IWorkflowRunner`:
+
+```csharp
+services.AddAgentLedger();
+services.AddAgentLedgerWorkflow<OrderConfirmationWorkflow>();
+
+var runId = await runner.StartAsync(workflow, orderId, cancellationToken);
+var run = await runner.ResumeAsync(runId, cancellationToken);
+```
+
+A run that stopped halfway resumes after its last recorded step, so `look-up-order` does not run again when the host stopped before `send-confirmation`. The in-memory store keeps runs only while the process lives; the PostgreSQL store arrives with #4.
+
 ## Local development
 ```powershell
 git clone https://github.com/panoskoni/agentledger.git
@@ -32,10 +61,11 @@ The sample host then answers on `http://localhost:5000/health` with its status a
 
 | Project | Purpose |
 |---------|---------|
-| `AgentLedger.Common` | The contract: abstractions, models, error codes and `AgentLedgerException`. Tool authors and store implementers reference only this project. |
-| `AgentLedger.Core` | The engine: the step journal, run resume and the retry rules for model and tool calls. |
-| `AgentLedger.Hosting` | Registration in a .NET host through `AddAgentLedger()`, and the background resumer from #4. |
+| `AgentLedger.Common` | The contract: `IWorkflow`, `IWorkflowContext`, `IWorkflowRunner`, `IJournalStore`, the journal models, the error codes and `AgentLedgerException`. Tool authors and store implementers reference only this project. |
+| `AgentLedger.Core` | The engine: `WorkflowRunner`, the step replay and the in-memory journal store. |
+| `AgentLedger.Hosting` | Registration in a .NET host through `AddAgentLedger()` and `AddAgentLedgerWorkflow<TWorkflow>()`, and the background resumer from #4. |
 | `AgentLedger.Samples.RefundAgent` | An ASP.NET Core host that shows the library on a refund workflow. |
+| `AgentLedger.CommonTests` | Shared fakes and workflows for the tests; it contains no tests. |
 | `AgentLedger.Core.Tests` | Unit tests, the dependency rules between the projects and the error code checks. |
 
 `docs/DESIGN.md` explains why the projects are split this way and which alternatives were rejected.
