@@ -52,7 +52,8 @@ namespace AgentLedger.EntityFrameworkCore.Migrations
                     error_message = table.Column<string>(type: "text", nullable: true),
                     started_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
                     completed_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
-                    wait_until = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true)
+                    wait_until = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
+                    request = table.Column<string>(type: "text", nullable: true)
                 },
                 constraints: table =>
                 {

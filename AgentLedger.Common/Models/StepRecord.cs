@@ -53,4 +53,10 @@ public sealed record StepRecord
     /// The deadline of an approval, for a step that waits or waited for one.
     /// </summary>
     public DateTimeOffset? WaitUntil { get; init; }
+
+    /// <summary>
+    /// What a person is asked to approve, for an approval step; it stays after the decision, so
+    /// the journal shows what was approved next to the decision in <see cref="ResultJson"/>.
+    /// </summary>
+    public string? Request { get; init; }
 }

@@ -608,7 +608,7 @@ internal sealed class WorkflowContext(
             Sequence = slot.Sequence,
             Name = slot.Name,
             Status = StepStatus.Waiting,
-            ResultJson = JournalSerializer.Serialize(request),
+            Request = request,
             StartedAt = now,
             WaitUntil = now + expiresAfter
         };

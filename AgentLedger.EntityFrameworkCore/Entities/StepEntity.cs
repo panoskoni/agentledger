@@ -26,4 +26,6 @@ internal sealed class StepEntity
     public DateTimeOffset? CompletedAt { get; set; }
 
     public DateTimeOffset? WaitUntil { get; set; }
+
+    public string? Request { get; set; }
 }

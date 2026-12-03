@@ -27,6 +27,7 @@ internal sealed class StepEntityConfiguration : IEntityTypeConfiguration<StepEnt
         builder.Property(step => step.StartedAt).HasColumnName("started_at");
         builder.Property(step => step.CompletedAt).HasColumnName("completed_at");
         builder.Property(step => step.WaitUntil).HasColumnName("wait_until");
+        builder.Property(step => step.Request).HasColumnName("request").HasColumnType("text");
 
         builder.HasOne<RunEntity>()
             .WithMany()

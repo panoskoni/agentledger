@@ -127,6 +127,7 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
         open.ErrorMessage = step.Error?.Message;
         open.CompletedAt = step.CompletedAt;
         open.WaitUntil = step.WaitUntil;
+        open.Request = step.Request;
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
@@ -295,7 +296,8 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
             ErrorMessage = step.Error?.Message,
             StartedAt = step.StartedAt,
             CompletedAt = step.CompletedAt,
-            WaitUntil = step.WaitUntil
+            WaitUntil = step.WaitUntil,
+            Request = step.Request
         };
     }
 
@@ -311,7 +313,8 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
             Error = ToError(entity.ErrorType, entity.ErrorMessage),
             StartedAt = entity.StartedAt,
             CompletedAt = entity.CompletedAt,
-            WaitUntil = entity.WaitUntil
+            WaitUntil = entity.WaitUntil,
+            Request = entity.Request
         };
     }
 

@@ -99,7 +99,7 @@ public sealed class WorkflowRunnerTests(PostgreSqlFixture fixture) : IAsyncDispo
     public async Task DecideAsync_GivenAnApproval_ShouldLetTheRunFinishFromTheDatabase()
     {
         // Arrange
-        var (_, sut) = await CreateRunnerAsync();
+        var (journal, sut) = await CreateRunnerAsync();
         var workflow = new RefundApprovalWorkflow(_counter);
         _catalog.Add(workflow);
         var runId = await sut.StartAsync(workflow, 25m, TestToken);
@@ -112,6 +112,8 @@ public sealed class WorkflowRunnerTests(PostgreSqlFixture fixture) : IAsyncDispo
         run.Status.ShouldBe(RunStatus.Completed);
         run.OutputJson.ShouldBe(JsonSerializer.Serialize("refunded, approved by alice@example.com"));
         _counter.CountOf(1).ShouldBe(1);
+        var approval = (await journal.GetStepsAsync(runId, TestToken)).Single(step => step.Name == RefundApprovalWorkflow.ApprovalName);
+        approval.Request.ShouldBe("Refund 25 EUR for order-1.");
     }
 
     #endregion

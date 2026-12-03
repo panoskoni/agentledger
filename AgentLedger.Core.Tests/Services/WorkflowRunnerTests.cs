@@ -295,7 +295,8 @@ public class WorkflowRunnerTests
         run.WaitUntil.ShouldBe(s_startTime + RefundApprovalWorkflow.ExpiresAfter);
         var approval = (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Last();
         approval.Status.ShouldBe(StepStatus.Waiting);
-        approval.ResultJson.ShouldBe(JsonSerializer.Serialize("Refund 25 EUR for order-1."));
+        approval.Request.ShouldBe("Refund 25 EUR for order-1.");
+        approval.ResultJson.ShouldBeNull();
         _counter.CountOf(1).ShouldBe(0);
     }
 
@@ -793,6 +794,25 @@ public class WorkflowRunnerTests
         run.OutputJson.ShouldBe(JsonSerializer.Serialize("refunded, approved by alice@example.com"));
         _counter.CountOf(0).ShouldBe(1);
         _counter.CountOf(1).ShouldBe(1);
+    }
+
+    // The journal is the record of who approved what: after the decision, the step must still show
+    // the request next to the decision.
+    [Fact]
+    public async Task DecideAsync_GivenAnApproval_ShouldKeepTheRequestNextToTheDecision()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+
+        // Act
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
+
+        // Assert
+        var approval = (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Last();
+        approval.Status.ShouldBe(StepStatus.Completed);
+        approval.Request.ShouldBe("Refund 25 EUR for order-1.");
+        approval.ResultJson.ShouldNotBeNull().ShouldContain("alice@example.com");
     }
 
     // A rejection goes to the workflow, which decides what follows; this one does not pay.
