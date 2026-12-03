@@ -24,7 +24,7 @@
     {
       "code": "AGLC0202-01",
       "name": "StepResultUnreadable",
-      "description": "A recorded step result cannot be read as the type the step returns now, usually because the result type changed while runs were unfinished."
+      "description": "A recorded value, such as a step result or the input of a run, cannot be read as the type the code expects now, usually because the type changed while runs were unfinished."
     },
     {
       "code": "AGLC0301-01",

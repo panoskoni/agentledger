@@ -34,7 +34,8 @@ public static class ErrorCodes
     public const string JournalMismatch = "AGLC0201-01";
 
     /// <summary>
-    /// A recorded step result cannot be read as the type the step returns now.
+    /// A recorded value, such as a step result or the input of a run, cannot be read as the type
+    /// the code expects now.
     /// </summary>
     public const string StepResultUnreadable = "AGLC0202-01";
 

@@ -244,6 +244,21 @@ public class WorkflowRunnerTests
         exception.ErrorCode.ShouldBe(ErrorCodes.RunNotFound);
     }
 
+    // An input that no longer fits its type must fail with its own code, not wrapped in an exception
+    // of the reflection call, so a caller can match on the code.
+    [Fact]
+    public async Task ResumeAsync_GivenAnUnreadableInput_ShouldThrowStepResultUnreadable()
+    {
+        // Arrange
+        var runId = Guid.CreateVersion7(s_startTime);
+        await _journal.CreateRunAsync(new WorkflowRun(runId, CountingWorkflow.WorkflowName, "\"five\"", RunStatus.Running, OutputJson: null, Error: null, s_startTime, s_startTime), TestToken);
+        _catalog.Add(new CountingWorkflow(_counter, CrashPlan.Never));
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(runId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+    }
+
     // A host that forgot to register a workflow must learn it from the code, and the run must stay
     // resumable for a host that has the registration.
     [Fact]

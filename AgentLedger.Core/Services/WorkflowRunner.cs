@@ -79,11 +79,13 @@ public class WorkflowRunner(
         return journal.GetRunAsync(runId, cancellationToken);
     }
 
-    private Task ResumeTypedAsync<TInput, TOutput>(object workflow, WorkflowRun run, IReadOnlyList<StepRecord> recordedSteps, CancellationToken cancellationToken)
+    // Async, so an input that cannot be read fails the returned task instead of throwing inside the
+    // reflection call, which would wrap the exception in a TargetInvocationException.
+    private async Task ResumeTypedAsync<TInput, TOutput>(object workflow, WorkflowRun run, IReadOnlyList<StepRecord> recordedSteps, CancellationToken cancellationToken)
     {
         var input = JournalSerializer.Deserialize<TInput>(run.InputJson, $"the input of run {run.RunId}");
 
-        return ExecuteAsync((IWorkflow<TInput, TOutput>)workflow, run, input, recordedSteps, cancellationToken);
+        await ExecuteAsync((IWorkflow<TInput, TOutput>)workflow, run, input, recordedSteps, cancellationToken);
     }
 
     private async Task ExecuteAsync<TInput, TOutput>(
