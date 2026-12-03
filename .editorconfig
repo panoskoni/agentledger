@@ -49,11 +49,28 @@ csharp_style_prefer_pattern_matching = true:suggestion
 csharp_style_pattern_matching_over_is_with_cast_check = true:suggestion
 csharp_style_prefer_not_pattern = true:suggestion
 
+# Severities for the build. The ":warning" suffix above is read by the IDE only; the build reads
+# these entries, so a broken rule fails a Debug build.
+dotnet_diagnostic.IDE0005.severity = warning
+dotnet_diagnostic.IDE0007.severity = warning
+dotnet_diagnostic.IDE0011.severity = warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0055.severity = warning
+dotnet_diagnostic.IDE0065.severity = warning
+dotnet_diagnostic.IDE0161.severity = warning
+dotnet_diagnostic.IDE1006.severity = warning
+
+# Naming. A const field is also static, and every rule below also matches fields with more
+# modifiers, so all three rules cover the same accessibilities: the rule with the most specific
+# modifiers then wins (const, then static, then plain instance fields).
+
 # Naming: PascalCase constants
 dotnet_naming_rule.constants_should_be_pascal_case.symbols = constant_fields
 dotnet_naming_rule.constants_should_be_pascal_case.style = pascal_case
 dotnet_naming_rule.constants_should_be_pascal_case.severity = warning
 dotnet_naming_symbols.constant_fields.applicable_kinds = field
+dotnet_naming_symbols.constant_fields.applicable_accessibilities = *
 dotnet_naming_symbols.constant_fields.required_modifiers = const
 dotnet_naming_style.pascal_case.capitalization = pascal_case
 

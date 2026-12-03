@@ -10,6 +10,9 @@
     <!-- XML docs feed IntelliSense for package users; not every member needs one. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- The .editorconfig rules run in the build, so a style warning fails Debug builds like any
+         other warning, locally and in CI. -->
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
   </PropertyGroup>
 
   <PropertyGroup>
