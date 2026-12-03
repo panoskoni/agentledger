@@ -1,6 +1,17 @@
 # Changelog
 
 ## vNext
+- Adds the PostgreSQL journal store, leases on runs, the background resumer and approvals. ([#4](https://github.com/panoskoni/agentledger/issues/4))
+  - `AgentLedger.EntityFrameworkCore` keeps the journal in PostgreSQL through EF Core 10.0.15 and Npgsql 10.0.4, in the `agentledger` schema. `AddAgentLedgerPostgreSql()` replaces the in-memory store, and `MigrateAgentLedgerDatabaseAsync()` applies the migrations.
+  - Every run executes under a lease with an owner, an expiry and a fencing token. The runner renews it every 10 seconds for 30, every write to the journal carries the token, and a host whose lease was taken over stops with `AGLS0301-01` without writing again.
+  - `AddAgentLedgerResumer()` runs a background service that claims unfinished runs with `FOR UPDATE SKIP LOCKED`, so hosts that share one database never execute the same run, and a host takes over the runs of a host that died once its lease expired.
+  - `IWorkflowRunner.EnqueueAsync` stores a run without executing it, for the resumer to pick up.
+  - `IWorkflowContext.WaitForApprovalAsync` stops a run with `RunStatus.Waiting` until `IWorkflowRunner.DecideAsync` records an `ApprovalDecision`. An approval without a decision before its deadline ends the run with `RunStatus.Expired`; a late decision fails with `AGLC0303-03`, and decisions for a run or a step that does not wait fail with `AGLC0303-01` or `AGLC0303-02`.
+  - `IWorkflowRunner.SettleOutcomeAsync` lets a person settle a step whose outcome stayed unknown, as taken effect with its output or as not taken effect with a reason; a step that is not unknown fails with `AGLC0304-01`.
+  - `AddAgentLedger()` maps the registered workflows when the host starts, so two workflows with one name fail the start with `AGLC0101-03` instead of the first resume.
+  - `WorkflowRun` and `StepRecord` are records with required init properties and gain `WaitUntil`; `RunStatus` and `StepStatus` gain `Waiting` and `Expired`.
+  - Every write of `IJournalStore` takes a fencing token, and the store gains `TryClaimRunAsync`, `ClaimRunsAsync`, `RenewLeaseAsync` and `ReleaseLeaseAsync`; an implementation outside the library has to add them.
+  - `AgentLedger.Core.IntegrationTests` runs the store and two hosts against PostgreSQL 18.7 in Testcontainers. The Windows CI jobs skip them with `AGENTLEDGER_SKIP_INTEGRATION_TESTS`, because their runners cannot start Linux containers.
 - Adds model calls, tool calls with safety rules and retry budgets. ([#3](https://github.com/panoskoni/agentledger/issues/3))
   - `IWorkflowContext.CallModelAsync` journals the response of an `IChatClient`, so a resumed run never asks the model again for a finished step; a client that invokes functions itself is refused with `AGLC0402-01`, and a 4xx other than 408 and 429 is not retried.
   - `IWorkflowContext.CallToolAsync` runs an `ITool` by its `ToolPolicy`: safe to retry, never retried or checkable. Every call gets the idempotency key `{runId}:{stepName}`.
