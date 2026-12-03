@@ -1,0 +1,50 @@
+namespace AgentLedger.Common.Abstractions;
+
+/// <summary>
+/// The journal of one run, as a workflow sees it.
+/// </summary>
+public interface IWorkflowContext
+{
+    /// <summary>
+    /// The id of the run.
+    /// </summary>
+    Guid RunId { get; }
+
+    /// <summary>
+    /// Runs a step, or returns its recorded result when the run already finished it.
+    /// </summary>
+    /// <remarks>
+    /// - The name identifies the step in the journal. A name used again in the same run is
+    ///   recorded as <c>name#2</c>, <c>name#3</c> and so on, so loops need no extra work.
+    /// - On resume, the steps must come in the same order with the same names; otherwise the run
+    ///   fails with <c>AGLC0201-01</c>, because the code changed after the run started.
+    /// - A step that throws is recorded as failed, and the run fails with it.
+    /// - A step whose host stops in the middle may run again on resume. Calls that must not run
+    ///   twice get their own rules with tool safety.
+    /// </remarks>
+    /// <param name="name">The step name; it must not contain <c>#</c> or start with <c>agentledger:</c>.</param>
+    /// <param name="action">The work of the step.</param>
+    /// <param name="cancellationToken">Stops the run; the step is not recorded and runs again on resume.</param>
+    /// <returns>The result of the step, from the action or from the journal.</returns>
+    Task<TResult> StepAsync<TResult>(string name, Func<CancellationToken, Task<TResult>> action, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs a step without a result, or skips it when the run already finished it.
+    /// </summary>
+    /// <remarks>
+    /// The same rules apply as for <see cref="StepAsync{TResult}"/>.
+    /// </remarks>
+    Task StepAsync(string name, Func<CancellationToken, Task> action, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the current time, recorded as a step, so a resumed run sees the same time as the
+    /// first attempt.
+    /// </summary>
+    Task<DateTimeOffset> GetUtcNowAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns a new version 7 GUID, recorded as a step, so a resumed run sees the same id as the
+    /// first attempt.
+    /// </summary>
+    Task<Guid> NewIdAsync(CancellationToken cancellationToken = default);
+}

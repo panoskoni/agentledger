@@ -1,0 +1,34 @@
+using AgentLedger.Common.Models;
+
+namespace AgentLedger.Common.Abstractions;
+
+/// <summary>
+/// Starts, resumes and reads workflow runs.
+/// </summary>
+public interface IWorkflowRunner
+{
+    /// <summary>
+    /// Starts a run of a workflow and executes it until it completes, fails or its host stops.
+    /// </summary>
+    /// <remarks>
+    /// - A workflow that fails is a normal outcome: the run is stored as failed and its id is
+    ///   returned.
+    /// - When <paramref name="cancellationToken"/> stops the run, the run stays running and the
+    ///   <see cref="OperationCanceledException"/> is passed on; <see cref="ResumeAsync"/> continues
+    ///   it later.
+    /// </remarks>
+    /// <returns>The id of the run.</returns>
+    Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Continues a run after its last recorded step. A run that already completed or failed is
+    /// returned as it is.
+    /// </summary>
+    /// <returns>The run as it is after the resume.</returns>
+    Task<WorkflowRun> ResumeAsync(Guid runId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns a run, or <c>null</c> when no run has the id.
+    /// </summary>
+    Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default);
+}
