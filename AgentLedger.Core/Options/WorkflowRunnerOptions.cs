@@ -9,8 +9,6 @@ namespace AgentLedger.Core.Options;
 /// </remarks>
 public sealed class WorkflowRunnerOptions
 {
-    public const string SectionName = "AgentLedger:Runner";
-
     /// <summary>
     /// The name this runner claims runs under; <c>null</c> for the machine name and a new version 7
     /// GUID, so two processes on one machine never share a name.
@@ -20,8 +18,8 @@ public sealed class WorkflowRunnerOptions
     /// <summary>
     /// How long a lease lasts without a renewal. 30 seconds by default.
     /// </summary>
-    // 30 seconds: a host that crashed blocks its runs for at most half a minute before another host
-    // takes them over, while a pause of a healthy host, such as a long garbage collection, stays far
+    // 30 seconds: a host that crashed blocks its runs for at most half a minute, after which the next
+    // look of another host's resumer takes them over, while a pause of a healthy host, such as a long garbage collection, stays far
     // below it.
     public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromSeconds(30);
 

@@ -5,8 +5,6 @@ namespace AgentLedger.Hosting.Options;
 /// </summary>
 public sealed class ResumerOptions
 {
-    public const string SectionName = "AgentLedger:Resumer";
-
     /// <summary>
     /// The wait between two looks for unfinished runs. 10 seconds by default.
     /// </summary>

@@ -82,7 +82,7 @@ await app.Services.MigrateAgentLedgerDatabaseAsync();
 
 - The tables live in the `agentledger` schema. `MigrateAgentLedgerDatabaseAsync` applies the migrations of the package; a deployment that migrates on its own can run `dotnet ef migrations script` against the `AgentLedger.EntityFrameworkCore` project instead.
 - `EnqueueAsync` stores a run and returns its id at once; a resumer on any host executes it. `StartAsync` still executes the run inline.
-- The resumer looks for work every 10 seconds and executes at most 4 runs at once by default; `ResumerOptions` changes both. A host that crashed keeps its lease for at most 30 seconds before another host takes its runs over.
+- The resumer looks for work every 10 seconds and executes at most 4 runs at once by default; `ResumerOptions` changes both. A host that crashed keeps its lease for at most 30 seconds; the next look of another host's resumer then takes its runs over, so within about 40 seconds by default.
 
 A workflow waits for a person with `WaitForApprovalAsync`. The run stops with `RunStatus.Waiting` and holds no thread while it waits:
 
@@ -102,7 +102,7 @@ await runner.DecideAsync(runId, "approve-refund", new ApprovalDecision.Approved 
 
 - The decision is journaled, and the resumer goes on with the run; on every later resume the workflow gets the same decision without waiting again.
 - An approval that gets no decision before its deadline ends the run with `RunStatus.Expired`, and a late decision is refused.
-- A run that stopped with `RunStatus.OutcomeUnknown` waits for a person who looked the call up elsewhere, such as in the dashboard of the payment provider. `SettleOutcomeAsync` records what they found and the run goes on: with `OutcomeSettlement<TOutput>.TookEffect` the step returns the output given, and with `DidNotTakeEffect` it throws `StepFailedException` with the reason, which the workflow may catch.
+- A run that stopped with `RunStatus.OutcomeUnknown` waits for a person who looked the call up elsewhere, such as in the dashboard of the payment provider. `SettleOutcomeAsync` records what they found and the run goes on: with `OutcomeSettlement<TOutput>.TookEffect` the step returns the output given, and with `DidNotTakeEffect` it throws `StepFailedException` with the reason, which the workflow may catch. `TOutput` must be the output type of the tool; another type is refused with `AGLC0304-02`, and the outcome stays unknown.
 
 A tool declares how it behaves when its call is repeated. A payment API that does not deduplicate is never retried, but its charges can be looked up, so it is checkable:
 

@@ -67,8 +67,9 @@ public interface IWorkflowRunner
     /// - The run goes on with the next resume: a resumer picks it up, or a call of
     ///   <see cref="ResumeAsync"/> continues it.
     /// - Who may decide is the host's to check before the call; the decision records who did.
-    /// - A decision after the deadline is not recorded: the run ends with the status <c>Expired</c>,
-    ///   and <c>AGLC0303-03</c> is thrown.
+    /// - A decision after the deadline is not recorded: while the run still waits, it ends with the
+    ///   status <c>Expired</c> and <c>AGLC0303-03</c> is thrown; once a resumer expired it,
+    ///   <c>AGLC0303-01</c> is thrown, and <c>AGLC0302-01</c> while a resumer holds it.
     /// </remarks>
     /// <exception cref="Exceptions.AgentLedgerException">
     /// <c>AGLC0301-01</c> when the run does not exist; <c>AGLC0303-01</c> when it does not wait;
