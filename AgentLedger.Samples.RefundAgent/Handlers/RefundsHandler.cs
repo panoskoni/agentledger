@@ -160,7 +160,7 @@ internal class RefundsHandler : BaseHandler
     /// - Without it, the payment step fails with the reason, and the run ends as failed.
     /// </remarks>
     /// <response code="200">The settlement was recorded.</response>
-    /// <response code="400">The settlement misses who settled it, or names a charge the payment API does not know.</response>
+    /// <response code="400">The settlement misses who settled it, or names a charge this refund did not make.</response>
     /// <response code="404">No run has the id.</response>
     /// <response code="409">The payment of the run is not unknown, or another host holds the run.</response>
     private static async Task<IResult> SettlePaymentAsync(
@@ -178,10 +178,12 @@ internal class RefundsHandler : BaseHandler
         OutcomeSettlement<PaymentReceipt> settlement;
         if (request.TookEffect)
         {
+            // The charge must be one this refund made, so a mistyped id cannot settle the refund with
+            // the charge of another one.
             var receipt = string.IsNullOrWhiteSpace(request.ChargeId) ? null : await payments.FindChargeAsync(request.ChargeId, cancellationToken);
-            if (receipt is null)
+            if (receipt is null || receipt.IdempotencyKey != $"{runId}:{PayRefundTool.ToolName}")
             {
-                return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.ChargeId)] = ["The payment API knows no charge with this id."] });
+                return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.ChargeId)] = ["The payment API knows no charge with this id for this refund."] });
             }
 
             settlement = new OutcomeSettlement<PaymentReceipt>.TookEffect { SettledBy = request.SettledBy, Output = receipt };

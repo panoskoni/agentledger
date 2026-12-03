@@ -11,8 +11,11 @@ namespace AgentLedger.Samples.RefundAgent.Tools;
 /// <remarks>
 /// - The API charges every call, so the tool is never retried; its charges can be listed by
 ///   idempotency key, so it is checkable: a call whose answer was lost is checked, not repeated.
-/// - The check answers <c>NotDone</c> only when the API lists no charge, which is certain here: the
-///   API records a charge before it answers, and the check runs only after the call ended.
+/// - The check answers <c>NotDone</c> only when the API lists no charge. Here that is as good as
+///   certain, though not guaranteed: the timeout cancels the request, and the API records a charge
+///   as soon as it has read the request, before any late answer. A charge could appear after the
+///   check only if a request reached the API but waited longer than the 5-second timeout before it
+///   was handled; even then the refund is not paid again, because the step fails.
 /// </remarks>
 public sealed class PayRefundTool(PaymentsClient payments, CrashDemo crashDemo) : ICheckableTool<RefundPayment, PaymentReceipt>
 {

@@ -25,8 +25,11 @@ public sealed partial class ScriptedChatClient : IChatClient
     {
         var text = messages.LastOrDefault(message => message.Role == ChatRole.User)?.Text ?? string.Empty;
         var orderId = OrderPattern().Match(text) is { Success: true } order ? order.Value.ToLowerInvariant() : "unknown";
+        // An amount that does not read as one, such as an endless row of digits, is 0, which the
+        // workflow refuses as not fitting the order.
         var amount = AmountPattern().Match(text) is { Success: true } match
-            ? decimal.Parse(match.Groups["amount"].Value.Replace(',', '.'), CultureInfo.InvariantCulture)
+            && decimal.TryParse(match.Groups["amount"].Value.Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
             : 0m;
         var details = new RefundDetails(orderId, amount, Reason: text.Trim());
 
@@ -59,6 +62,8 @@ public sealed partial class ScriptedChatClient : IChatClient
     [GeneratedRegex(@"\border-\d+\b", RegexOptions.IgnoreCase)]
     private static partial Regex OrderPattern();
 
-    [GeneratedRegex(@"(?<amount>\d+(?:[.,]\d{1,2})?)\s*(?:EUR|euros?|€)", RegexOptions.IgnoreCase)]
+    // No digit, dot or comma right before the amount, so a number with a thousands separator, such
+    // as 1,234.50, is not read as 234.50; it reads as no amount, which the workflow refuses.
+    [GeneratedRegex(@"(?<![\d.,])(?<amount>\d+(?:[.,]\d{1,2})?)\s*(?:EUR|euros?|€)", RegexOptions.IgnoreCase)]
     private static partial Regex AmountPattern();
 }
