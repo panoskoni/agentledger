@@ -20,7 +20,7 @@ The folders inside a test project mirror the folders of the project under test.
 ## Libraries
 - **xUnit v3** for the tests. The test projects are built on Microsoft.Testing.Platform, and the .NET 10 SDK runs such projects with `dotnet test` only when `global.json` names it as the test runner.
 - **Shouldly** for the assertions.
-- **`Microsoft.Extensions.TimeProvider.Testing`** (`FakeTimeProvider`) for anything that depends on time, including the Polly waits and timeouts of the retry budgets.
+- **`Microsoft.Extensions.TimeProvider.Testing`** (`FakeTimeProvider`) for anything that depends on time, including the Polly timeouts of the retry budgets. The tests that spend a budget use one without a wait between attempts, so they need no clock at all.
 - **Microsoft.Extensions.AI** for `FunctionInvokingChatClient`, which the library itself does not reference; a test proves that a client built with it is refused.
 - **NSubstitute** for substitutes.
 - **Microsoft.Testing.Extensions.TrxReport and CodeCoverage** for the TRX report and the Cobertura coverage file of every test project.

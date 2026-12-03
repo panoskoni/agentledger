@@ -107,7 +107,10 @@ public interface IWorkflowContext
     ///   <see cref="HttpRequestException"/> with a 4xx status is not retried, except 408 and 429,
     ///   because the provider answers it the same way every time.
     /// - Only the response is stored, with the JSON options of Microsoft.Extensions.AI; the messages
-    ///   are not, because the code builds them the same way on every attempt.
+    ///   are not, because the code builds them the same way on every attempt. The response comes
+    ///   back as the journal reads it, also on the first attempt, so the arguments of a tool request
+    ///   are JSON elements every time. A response with a content type of its own, which those
+    ///   options do not know, cannot be stored, and the step fails.
     /// - The chat client must not invoke functions itself. Run each tool call the model asks for with
     ///   <see cref="CallToolAsync{TInput, TOutput}(string, ITool{TInput, TOutput}, TInput, CancellationToken)"/>,
     ///   so it gets its own step and the rules of its safety. A client with

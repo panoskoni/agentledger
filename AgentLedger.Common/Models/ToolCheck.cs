@@ -17,9 +17,15 @@ public abstract record ToolCheck<TOutput>
     public sealed record Done(TOutput Output) : ToolCheck<TOutput>;
 
     /// <summary>
-    /// The call did not take effect; the step fails with <c>StepFailedException</c>, and the workflow
-    /// decides whether to call the tool again under another step name.
+    /// The call did not take effect and never will; the step fails with <c>StepFailedException</c>,
+    /// and the workflow decides whether to call the tool again under another step name.
     /// </summary>
+    /// <remarks>
+    /// Answer it only when the call can no longer take effect, for example when the target confirmed
+    /// that it voided the idempotency key. A call made again gets another key, so a first request
+    /// that is still on its way would take effect as well; when that is possible, answer
+    /// <see cref="Unknown"/>.
+    /// </remarks>
     public sealed record NotDone : ToolCheck<TOutput>;
 
     /// <summary>

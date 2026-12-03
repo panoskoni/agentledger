@@ -17,8 +17,11 @@ public interface ICheckableTool<TInput, TOutput> : ITool<TInput, TOutput>
     /// <see cref="ToolCall.IdempotencyKey"/> at the target.
     /// </summary>
     /// <remarks>
-    /// The check is a read: it is retried within <see cref="ToolPolicy.CheckBudget"/>, and it must
-    /// never make the call itself.
+    /// - The check is a read: it is retried within <see cref="ToolPolicy.CheckBudget"/>, and it must
+    ///   never make the call itself.
+    /// - Answer <see cref="ToolCheck{TOutput}.NotDone"/> only when the call can no longer take
+    ///   effect; a request that may still be on its way makes the answer
+    ///   <see cref="ToolCheck{TOutput}.Unknown"/>.
     /// </remarks>
     Task<ToolCheck<TOutput>> CheckAsync(TInput input, ToolCall call, CancellationToken cancellationToken = default);
 }

@@ -29,5 +29,8 @@ public enum RunStatus
     /// whether it took effect. The run stops instead of calling the tool again, and the error of the
     /// step is stored on the run; a person settles the outcome.
     /// </summary>
+    /// <remarks>
+    /// No API settles such a run yet; until one does, a resume returns the run as it is.
+    /// </remarks>
     OutcomeUnknown = 3
 }
