@@ -1,3 +1,4 @@
+using AgentLedger.Samples.RefundAgent.Constants;
 using AgentLedger.Samples.RefundAgent.Data.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -14,7 +15,9 @@ internal sealed class RefundRequestEntityConfiguration : IEntityTypeConfiguratio
         builder.Property(request => request.RunId).HasColumnName("run_id");
         builder.Property(request => request.OwnerId).HasColumnName("owner_id").IsRequired();
         builder.Property(request => request.OwnerName).HasColumnName("owner_name").IsRequired();
-        builder.Property(request => request.Text).HasColumnName("text").IsRequired();
+        // The endpoint refuses a longer text; the column holds the same limit, so no other writer
+        // stores one either.
+        builder.Property(request => request.Text).HasColumnName("text").HasMaxLength(FieldLengths.RefundText).IsRequired();
         builder.Property(request => request.CreatedAt).HasColumnName("created_at");
 
         // A caller lists their own requests newest first; the approvals and the summary read the

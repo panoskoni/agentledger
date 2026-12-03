@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentLedger.Samples.RefundAgent.Data.Migrations
 {
     [DbContext(typeof(RefundsDbContext))]
-    [Migration("20261203160348_InitialRefundRequests")]
+    [Migration("20261203164900_InitialRefundRequests")]
     partial class InitialRefundRequests
     {
         /// <inheritdoc />
@@ -49,7 +49,8 @@ namespace AgentLedger.Samples.RefundAgent.Data.Migrations
 
                     b.Property<string>("Text")
                         .IsRequired()
-                        .HasColumnType("text")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
                         .HasColumnName("text");
 
                     b.HasKey("RunId")

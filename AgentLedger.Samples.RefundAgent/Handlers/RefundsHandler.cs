@@ -76,6 +76,7 @@ internal class RefundsHandler : BaseHandler
             .WithName(nameof(DecideRefundAsync))
             .RequireAuthorization(PolicyNames.Approver)
             .Produces<RefundAcceptedResponse>(StatusCodes.Status200OK)
+            .ProducesValidationProblem(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict)
@@ -88,7 +89,8 @@ internal class RefundsHandler : BaseHandler
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status409Conflict);
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status502BadGateway);
     }
 
     #endregion
@@ -104,7 +106,7 @@ internal class RefundsHandler : BaseHandler
     /// - Users and machine callers may both ask for refunds; the caller becomes the owner.
     /// </remarks>
     /// <response code="202">The run was stored.</response>
-    /// <response code="400">The request has no text.</response>
+    /// <response code="400">The request has no text, or a text longer than 2000 characters.</response>
     private static async Task<IResult> CreateRefundAsync(
         ClaimsPrincipal user,
         [FromBody] CreateRefundRequest request,
@@ -117,6 +119,11 @@ internal class RefundsHandler : BaseHandler
         if (string.IsNullOrWhiteSpace(request.Text))
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Text)] = ["The refund request needs a text."] });
+        }
+
+        if (ValidateLength(nameof(request.Text), request.Text, FieldLengths.RefundText) is { } tooLong)
+        {
+            return tooLong;
         }
 
         var caller = GetCaller(user);
@@ -297,11 +304,13 @@ internal class RefundsHandler : BaseHandler
     /// <remarks>
     /// - The decision is recorded under the name of the caller.
     /// - An approver may not decide their own refund, so nobody approves a payment to themselves.
+    /// - A run without a refund request has no known owner, so it cannot be decided.
     /// - The run goes on with the next look of the resumer, within about 10 seconds.
     /// </remarks>
     /// <response code="200">The decision was recorded.</response>
+    /// <response code="400">The comment is longer than 500 characters.</response>
     /// <response code="403">The caller is not an approver, or the refund is their own.</response>
-    /// <response code="404">No run has the id.</response>
+    /// <response code="404">No refund request has the id.</response>
     /// <response code="409">The run does not wait for an approval, or another host holds it.</response>
     /// <response code="410">The approval expired; the run ended as expired.</response>
     private static async Task<IResult> DecideRefundAsync(
@@ -312,10 +321,15 @@ internal class RefundsHandler : BaseHandler
         [FromServices] IRefundRequestStore requests,
         CancellationToken cancellationToken = default)
     {
-        var caller = GetCaller(user);
-        if (await IsOwnRefundAsync(runId, caller, requests, cancellationToken))
+        if (ValidateLength(nameof(request.Comment), request.Comment, FieldLengths.ApproverNote) is { } tooLong)
         {
-            return OwnRefundProblem();
+            return tooLong;
+        }
+
+        var caller = GetCaller(user);
+        if (await CheckMayDecideAsync(runId, caller, requests, cancellationToken) is { } refused)
+        {
+            return refused;
         }
 
         var decidedBy = caller.Name;
@@ -340,16 +354,18 @@ internal class RefundsHandler : BaseHandler
     /// </summary>
     /// <remarks>
     /// - The settlement is recorded under the name of the caller.
-    /// - An approver may not settle their own refund, for the same reason as a decision.
+    /// - An approver may not settle their own refund, for the same reason as a decision, and a run
+    ///   without a refund request cannot be settled at all.
     /// - With <c>tookEffect</c>, the charge id the approver found is looked up at the payment API,
     ///   and the run goes on with that charge; the refund is not paid again.
     /// - Without it, the payment step fails with the reason, and the run ends as failed.
     /// </remarks>
     /// <response code="200">The settlement was recorded.</response>
-    /// <response code="400">The settlement names a charge this refund did not make.</response>
+    /// <response code="400">The settlement names a charge this refund did not make, or its charge id or reason is longer than 500 characters.</response>
     /// <response code="403">The caller is not an approver, or the refund is their own.</response>
-    /// <response code="404">No run has the id.</response>
+    /// <response code="404">No refund request has the id.</response>
     /// <response code="409">The payment of the run is not unknown, or another host holds the run.</response>
+    /// <response code="502">The payment API did not answer the lookup of the charge.</response>
     private static async Task<IResult> SettlePaymentAsync(
         [FromRoute] Guid runId,
         ClaimsPrincipal user,
@@ -357,12 +373,21 @@ internal class RefundsHandler : BaseHandler
         [FromServices] IWorkflowRunner runner,
         [FromServices] PaymentsClient payments,
         [FromServices] IRefundRequestStore requests,
+        [FromServices] ILogger<RefundsHandler> logger,
         CancellationToken cancellationToken = default)
     {
-        var caller = GetCaller(user);
-        if (await IsOwnRefundAsync(runId, caller, requests, cancellationToken))
+        if ((ValidateLength(nameof(request.ChargeId), request.ChargeId, FieldLengths.ApproverNote)
+            ?? ValidateLength(nameof(request.Reason), request.Reason, FieldLengths.ApproverNote)) is { } tooLong)
         {
-            return OwnRefundProblem();
+            return tooLong;
+        }
+
+        // Before the lookup of the charge, so a caller who may not settle the run cannot make the
+        // host call the payment API.
+        var caller = GetCaller(user);
+        if (await CheckMayDecideAsync(runId, caller, requests, cancellationToken) is { } refused)
+        {
+            return refused;
         }
 
         var settledBy = caller.Name;
@@ -372,7 +397,20 @@ internal class RefundsHandler : BaseHandler
         {
             // The charge must be one this refund made, so a mistyped id cannot settle the refund with
             // the charge of another one.
-            var receipt = string.IsNullOrWhiteSpace(request.ChargeId) ? null : await payments.FindChargeAsync(request.ChargeId, cancellationToken);
+            PaymentReceipt? receipt;
+            try
+            {
+                receipt = string.IsNullOrWhiteSpace(request.ChargeId) ? null : await payments.FindChargeAsync(request.ChargeId, cancellationToken);
+            }
+            catch (Exception exception) when (exception is HttpRequestException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                // A failure or a timeout of the payment API is no mistake of the caller; the approver
+                // can send the settlement again once the API answers.
+                logger.LogWarning(exception, "The payment API did not answer the lookup of charge {ChargeId} for run {RunId}.", request.ChargeId, runId);
+
+                return Results.Problem(detail: "The payment API did not answer.", statusCode: StatusCodes.Status502BadGateway);
+            }
+
             if (receipt is null || receipt.IdempotencyKey != $"{runId}:{PayRefundTool.ToolName}")
             {
                 return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.ChargeId)] = ["The payment API knows no charge with this id for this refund."] });
@@ -405,14 +443,28 @@ internal class RefundsHandler : BaseHandler
         return Caller.FromUser(user) ?? throw new InvalidOperationException("The access token names neither a user nor a client.");
     }
 
-    private static async Task<bool> IsOwnRefundAsync(Guid runId, Caller caller, IRefundRequestStore requests, CancellationToken cancellationToken)
+    // Fails closed: a run without a refund request has no known owner, so nobody can tell whether
+    // the caller would decide their own refund; it is answered like a run that does not exist.
+    private static async Task<IResult?> CheckMayDecideAsync(Guid runId, Caller caller, IRefundRequestStore requests, CancellationToken cancellationToken)
     {
-        return await requests.FindAsync(runId, cancellationToken) is { } request && request.OwnerId == caller.Id;
+        if (await requests.FindAsync(runId, cancellationToken) is not { } request)
+        {
+            return Results.Problem(
+                detail: $"No refund request has the id {runId}.",
+                statusCode: StatusCodes.Status404NotFound,
+                extensions: new Dictionary<string, object?> { ["errorCode"] = ErrorCodes.RunNotFound });
+        }
+
+        return request.OwnerId == caller.Id
+            ? Results.Problem(detail: "An approver may not decide or settle their own refund.", statusCode: StatusCodes.Status403Forbidden)
+            : null;
     }
 
-    private static IResult OwnRefundProblem()
+    private static IResult? ValidateLength(string field, string? value, int maxLength)
     {
-        return Results.Problem(detail: "An approver may not decide or settle their own refund.", statusCode: StatusCodes.Status403Forbidden);
+        return value is null || value.Length <= maxLength
+            ? null
+            : Results.ValidationProblem(new Dictionary<string, string[]> { [field] = [$"The {field} must be at most {maxLength} characters long."] });
     }
 
     private static IResult? ValidateLimit(int? limit)

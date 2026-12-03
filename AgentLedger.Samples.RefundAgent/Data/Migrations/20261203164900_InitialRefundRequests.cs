@@ -22,7 +22,7 @@ namespace AgentLedger.Samples.RefundAgent.Data.Migrations
                     run_id = table.Column<Guid>(type: "uuid", nullable: false),
                     owner_id = table.Column<string>(type: "text", nullable: false),
                     owner_name = table.Column<string>(type: "text", nullable: false),
-                    text = table.Column<string>(type: "text", nullable: false),
+                    text = table.Column<string>(type: "character varying(2000)", maxLength: 2000, nullable: false),
                     created_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
                 },
                 constraints: table =>

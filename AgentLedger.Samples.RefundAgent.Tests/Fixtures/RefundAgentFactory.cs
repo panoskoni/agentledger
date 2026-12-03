@@ -49,6 +49,24 @@ internal sealed class RefundAgentFactory : WebApplicationFactory<Program>
         return Services.GetRequiredService<IWorkflowRunner>().ResumeAsync(runId, TestContext.Current.CancellationToken);
     }
 
+    /// <summary>
+    /// Executes a run like <see cref="ResumeAsync"/> while the fake clock moves on, so the waits
+    /// between the retries of a check pass.
+    /// </summary>
+    // The waits and timeouts of the retries run on the fake clock, which stands still unless a
+    // test moves it; a second at a time keeps far below the lease of the run.
+    public async Task<WorkflowRun> ResumeWhileTheClockRunsAsync(Guid runId)
+    {
+        var resume = ResumeAsync(runId);
+        while (!resume.IsCompleted)
+        {
+            TimeProvider.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(TimeSpan.FromMilliseconds(10), TestContext.Current.CancellationToken);
+        }
+
+        return await resume;
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         // Over the level of appsettings.json, so the output of a test run shows only what went wrong.

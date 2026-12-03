@@ -7,8 +7,9 @@ namespace AgentLedger.Samples.RefundAgent.Tests.Fixtures;
 
 /// <summary>
 /// Answers the calls of the payment client the way the fake payment API does, inside the test
-/// process: it records every charge and finds charges by id or by idempotency key, and refuses the
-/// charges of <see cref="RefusedOrderId"/>.
+/// process: it records every charge and finds charges by id or by idempotency key, refuses the
+/// charges of <see cref="RefusedOrderId"/>, and fails every call while it is
+/// <see cref="Unavailable"/>.
 /// </summary>
 internal sealed class StubPaymentsHandler : HttpMessageHandler
 {
@@ -23,9 +24,21 @@ internal sealed class StubPaymentsHandler : HttpMessageHandler
     /// </summary>
     public string? RefusedOrderId { get; set; }
 
+    /// <summary>
+    /// Whether every call is answered with 503. A charge is still recorded before its answer, the
+    /// way an API that fails after its write does, so the payment of a refund becomes unknown and a
+    /// test can find its charge once the API answers again.
+    /// </summary>
+    public bool Unavailable { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+
+        if (Unavailable && request.Method == HttpMethod.Get)
+        {
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        }
 
         if (request.Method == HttpMethod.Post && path == ChargesPath)
         {
@@ -39,7 +52,9 @@ internal sealed class StubPaymentsHandler : HttpMessageHandler
             var receipt = new PaymentReceipt($"ch_{_charges.Count + 1}", payment.OrderId, payment.Amount, idempotencyKey);
             _charges[receipt.ChargeId] = receipt;
 
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(receipt) };
+            return Unavailable
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(receipt) };
         }
 
         if (request.Method == HttpMethod.Get && path == ChargesPath)
