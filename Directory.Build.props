@@ -24,17 +24,18 @@
     <RepositoryUrl>https://github.com/panoskoni/agentledger</RepositoryUrl>
     <PackageTags>ai;agents;llm;durable-execution;workflow;journal;resume;idempotency;opentelemetry;microsoft-extensions-ai</PackageTags>
     <PackageReleaseNotes>https://github.com/panoskoni/agentledger/releases</PackageReleaseNotes>
-    <!-- nuget.org renders neither Mermaid nor relative images, so the packages carry a short README
-         of their own that links to the repository. -->
+    <!-- Package managers render neither Mermaid nor relative images, so the packages carry a short
+         README of their own that links to the repository. -->
     <PackageReadmeFile>README.nuget.md</PackageReadmeFile>
-    <!-- The commit goes into the package, and the symbols into a .snupkg beside it, so a debugger
-         steps into the exact sources through Source Link, which the .NET SDK includes. -->
+    <!-- The commit goes into the package and the symbols into the assembly, so a debugger steps into
+         the exact sources through Source Link, which the .NET SDK includes. Embedded, because the
+         packages are files of a GitHub release: a .snupkg needs a symbol server, which a folder of
+         packages does not have. -->
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <IncludeSymbols>true</IncludeSymbols>
-    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <DebugType>embedded</DebugType>
     <!-- Checks the packages after pack. It compares the public API with a previous release only once
-         PackageValidationBaselineVersion names one; the release after 0.1.0 sets it to 0.1.0, which
-         cannot happen earlier, because the restore needs that version on nuget.org. -->
+         PackageValidationBaselineVersion names one, and the restore has to find that version in a
+         package source; the release after 0.1.0 sets it up. -->
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
 
