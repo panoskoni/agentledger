@@ -13,8 +13,11 @@ public static class ServiceCollectionExtensions
     /// </summary>
     /// <remarks>
     /// - Registers <see cref="TimeProvider.System"/> only when the host has not registered a
-    ///   <see cref="TimeProvider"/> yet. A test that registers a fake clock after this call still
-    ///   wins, because the last registration is the one that gets resolved.
+    ///   <see cref="TimeProvider"/> yet, so a fake clock registered before this call is kept.
+    /// - A fake clock registered after this call with <c>AddSingleton</c> or <c>Replace</c> is the
+    ///   one that gets resolved, because the last registration wins. <c>TryAddSingleton</c> after
+    ///   this call is skipped, and <c>IEnumerable&lt;TimeProvider&gt;</c> contains every clock that
+    ///   was registered.
     /// - The journal, the runner and the resumer are added here by later milestones.
     /// </remarks>
     /// <param name="services">The host's service collection.</param>
