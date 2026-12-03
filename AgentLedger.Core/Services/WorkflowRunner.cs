@@ -215,7 +215,9 @@ public class WorkflowRunner : IWorkflowRunner
     {
         if (!_activeRuns.TryAdd(lease.RunId, 0))
         {
-            // A caller of this runner is executing the run already, under its own lease.
+            // A caller of this runner is executing the run already, although its lease expired;
+            // the claim is given back, so the run is not blocked until this lease expires too.
+            await ReleaseLeaseAsync(lease);
             return null;
         }
 

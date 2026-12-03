@@ -1,0 +1,136 @@
+using AgentLedger.Common.Abstractions;
+using AgentLedger.Common.Models;
+using AgentLedger.CommonTests.Fakes;
+using AgentLedger.CommonTests.Workflows;
+using AgentLedger.Hosting.Extensions;
+using AgentLedger.Hosting.Options;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
+
+namespace AgentLedger.Core.Tests.Hosting.Services;
+
+// The resumer is internal, so these tests start it the way a host does: as a hosted service.
+public class WorkflowResumerTests
+{
+    private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+
+    private readonly FakeTimeProvider _timeProvider = new(s_startTime);
+    private readonly StepCounter _counter = new();
+
+    // Every call passes the test's token, so a cancelled test run stops quickly.
+    private static CancellationToken TestToken => TestContext.Current.CancellationToken;
+
+    #region ExecuteAsync
+
+    // An enqueued run waits for a host; the resumer must pick it up and run it to the end, once.
+    [Fact]
+    public async Task ExecuteAsync_GivenAnEnqueuedRun_ShouldExecuteIt()
+    {
+        // Arrange
+        await using var provider = CreateProvider();
+        var runner = provider.GetRequiredService<IWorkflowRunner>();
+        var runId = await runner.EnqueueAsync(provider.GetRequiredService<CountingWorkflow>(), 3, TestToken);
+
+        // Act
+        await StartHostedServicesAsync(provider);
+        var run = await WaitForStatusAsync(runner, runId, RunStatus.Completed);
+        await StopHostedServicesAsync(provider);
+
+        // Assert
+        run.OutputJson.ShouldBe("6");
+        Enumerable.Range(0, 3).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // A decision sets the run running again, and nobody else may need to ask about it; the resumer
+    // must carry it on to the end.
+    [Fact]
+    public async Task ExecuteAsync_GivenADecidedRun_ShouldCarryItOn()
+    {
+        // Arrange
+        await using var provider = CreateProvider();
+        var runner = provider.GetRequiredService<IWorkflowRunner>();
+        var runId = await runner.StartAsync(provider.GetRequiredService<RefundApprovalWorkflow>(), 25m, TestToken);
+        await runner.DecideAsync(runId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
+
+        // Act
+        await StartHostedServicesAsync(provider);
+        var run = await WaitForStatusAsync(runner, runId, RunStatus.Completed);
+        await StopHostedServicesAsync(provider);
+
+        // Assert
+        run.OutputJson.ShouldBe("\"refunded, approved by alice@example.com\"");
+        _counter.CountOf(1).ShouldBe(1);
+    }
+
+    // An approval nobody decided must end once its deadline passed, even when no caller asks about
+    // the run any more.
+    [Fact]
+    public async Task ExecuteAsync_GivenAWaitingRunPastItsDeadline_ShouldEndItAsExpired()
+    {
+        // Arrange
+        await using var provider = CreateProvider();
+        var runner = provider.GetRequiredService<IWorkflowRunner>();
+        var runId = await runner.StartAsync(provider.GetRequiredService<RefundApprovalWorkflow>(), 25m, TestToken);
+        _timeProvider.Advance(RefundApprovalWorkflow.ExpiresAfter);
+
+        // Act
+        await StartHostedServicesAsync(provider);
+        var run = await WaitForStatusAsync(runner, runId, RunStatus.Expired);
+        await StopHostedServicesAsync(provider);
+
+        // Assert
+        run.Error.ShouldNotBeNull().Message.ShouldContain(RefundApprovalWorkflow.ApprovalName);
+        _counter.CountOf(1).ShouldBe(0);
+    }
+
+    #endregion
+
+    private ServiceProvider CreateProvider()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(_timeProvider);
+        services.AddSingleton(_counter);
+        services.AddSingleton(CrashPlan.Never);
+        services.AddAgentLedger();
+        services.AddAgentLedgerWorkflow<CountingWorkflow>();
+        services.AddAgentLedgerWorkflow<RefundApprovalWorkflow>();
+        services.AddAgentLedgerResumer(new ResumerOptions { PollInterval = TimeSpan.FromSeconds(1) });
+
+        return services.BuildServiceProvider(validateScopes: true);
+    }
+
+    private static async Task StartHostedServicesAsync(ServiceProvider provider)
+    {
+        foreach (var service in provider.GetServices<IHostedService>())
+        {
+            await service.StartAsync(TestToken);
+        }
+    }
+
+    private static async Task StopHostedServicesAsync(ServiceProvider provider)
+    {
+        foreach (var service in provider.GetServices<IHostedService>())
+        {
+            await service.StopAsync(TestToken);
+        }
+    }
+
+    // The resumer runs in the background, so the test waits for the run in real time, with a limit
+    // that fails the test instead of hanging it.
+    private static async Task<WorkflowRun> WaitForStatusAsync(IWorkflowRunner runner, Guid runId, RunStatus status)
+    {
+        for (var attempt = 0; attempt < 500; attempt++)
+        {
+            var run = await runner.GetRunAsync(runId, TestToken);
+            if (run?.Status == status)
+            {
+                return run;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(20), TestToken);
+        }
+
+        throw new TimeoutException($"Run {runId} did not reach {status} within 10 seconds.");
+    }
+}
