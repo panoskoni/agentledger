@@ -161,6 +161,24 @@ internal sealed class WorkflowContext(
         }
     }
 
+    /// <summary>
+    /// The unknown outcome this run met, if any. Once a step's outcome is unknown, the run ends
+    /// with it, whatever the workflow does with the exception.
+    /// </summary>
+    public ToolOutcomeUnknownException? UnknownOutcome { get; private set; }
+
+    /// <summary>
+    /// Throws the unknown outcome this run met, so a workflow that caught it and returned still
+    /// ends with it.
+    /// </summary>
+    public void ThrowIfAnOutcomeIsUnknown()
+    {
+        if (UnknownOutcome is { } unknownOutcome)
+        {
+            throw new ToolOutcomeUnknownException(unknownOutcome.StepName, unknownOutcome.Error, unknownOutcome);
+        }
+    }
+
     // A client that invokes functions would run the tool calls of the model inside one step, outside
     // the tool safety rules, and run them again whenever the step runs again. The type is looked up
     // by name, because AgentLedger references only the abstractions of Microsoft.Extensions.AI.
@@ -242,6 +260,10 @@ internal sealed class WorkflowContext(
 
         try
         {
+            // A workflow that caught an unknown outcome must not go on with the next step, as if
+            // the call had failed or succeeded; nobody knows which.
+            ThrowIfAnOutcomeIsUnknown();
+
             var stepName = NextStepName(name);
             var sequence = _nextSequence++;
             var recorded = sequence < recordedSteps.Count ? recordedSteps[sequence] : null;
@@ -450,7 +472,7 @@ internal sealed class WorkflowContext(
     private async Task<TOutput> StopWithUnknownOutcomeAsync<TOutput>(StepSlot slot, RecordedError error, DateTimeOffset startedAt, Exception? exception)
     {
         await CompleteAsync(slot, StepStatus.OutcomeUnknown, resultJson: null, error, startedAt);
-        throw new ToolOutcomeUnknownException(slot.Name, error, exception);
+        throw RememberUnknownOutcome(new ToolOutcomeUnknownException(slot.Name, error, exception));
     }
 
     private async Task<TOutput> CompleteWithOutputAsync<TOutput>(StepSlot slot, TOutput output, DateTimeOffset startedAt)
@@ -497,11 +519,18 @@ internal sealed class WorkflowContext(
         {
             StepStatus.Completed => JournalSerializer.Deserialize<TResult>(recorded.ResultJson, $"step '{recorded.Name}' of run {RunId}", jsonOptions),
             StepStatus.Failed => throw new StepFailedException(recorded.Name, error),
-            StepStatus.OutcomeUnknown => throw new ToolOutcomeUnknownException(recorded.Name, error),
+            StepStatus.OutcomeUnknown => throw RememberUnknownOutcome(new ToolOutcomeUnknownException(recorded.Name, error)),
             _ => throw new AgentLedgerException(
                 ErrorCodes.UnexpectedStepState,
                 $"Step '{recorded.Name}' of run {RunId} is {recorded.Status} in the journal, but the code calls it as a step that writes no started record.")
         };
+    }
+
+    private ToolOutcomeUnknownException RememberUnknownOutcome(ToolOutcomeUnknownException exception)
+    {
+        UnknownOutcome ??= exception;
+
+        return exception;
     }
 
     private ToolCall CreateCall(string stepName, int attempt)

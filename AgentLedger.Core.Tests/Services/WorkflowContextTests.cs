@@ -447,6 +447,100 @@ public class WorkflowContextTests
         tool.Checks.ShouldBeEmpty();
     }
 
+    // A workflow that swallows an unknown outcome would report a run as completed although nobody
+    // knows whether the card was charged; the run must still end with the unknown outcome.
+    [Fact]
+    public async Task CallToolAsync_WhenTheWorkflowCatchesAnUnknownOutcome_ShouldStillStopTheRunWithIt()
+    {
+        // Arrange
+        var tool = new FakePaymentTool(ToolPolicy.NeverRetried) { Failure = PaymentFailure.TimeOutAfterCharging };
+        var workflow = new DelegateWorkflow<PaymentRequest, string>("swallowing", async (context, input, token) =>
+        {
+            try
+            {
+                await context.CallToolAsync(tool, input, token);
+            }
+            catch (ToolOutcomeUnknownException)
+            {
+                return "carried on";
+            }
+
+            return "charged";
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, s_payment, TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.OutcomeUnknown);
+    }
+
+    // A workflow that wraps an unknown outcome in another exception would turn it into a certain
+    // failure; the run must still end with the unknown outcome.
+    [Fact]
+    public async Task CallToolAsync_WhenTheWorkflowWrapsAnUnknownOutcome_ShouldStillStopTheRunWithIt()
+    {
+        // Arrange
+        var tool = new FakePaymentTool(ToolPolicy.NeverRetried) { Failure = PaymentFailure.TimeOutAfterCharging };
+        var workflow = new DelegateWorkflow<PaymentRequest, PaymentReceipt>("wrapping", async (context, input, token) =>
+        {
+            try
+            {
+                return await context.CallToolAsync(tool, input, token);
+            }
+            catch (ToolOutcomeUnknownException exception)
+            {
+                throw new InvalidOperationException("The payment step did not finish.", exception);
+            }
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, s_payment, TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.OutcomeUnknown);
+    }
+
+    // A workflow that goes on after an unknown outcome would act on a payment nobody can confirm,
+    // so the next step must not run.
+    [Fact]
+    public async Task CallToolAsync_WhenTheWorkflowGoesOnAfterAnUnknownOutcome_ShouldRefuseTheNextStep()
+    {
+        // Arrange
+        var receiptsSent = 0;
+        var tool = new FakePaymentTool(ToolPolicy.NeverRetried) { Failure = PaymentFailure.TimeOutAfterCharging };
+        var workflow = new DelegateWorkflow<PaymentRequest, int>("going-on", async (context, input, token) =>
+        {
+            try
+            {
+                await context.CallToolAsync(tool, input, token);
+            }
+            catch (ToolOutcomeUnknownException)
+            {
+                // Carries on as if the payment had failed.
+            }
+
+            await context.StepAsync("send-receipt", _ =>
+            {
+                receiptsSent++;
+                return Task.CompletedTask;
+            }, token);
+
+            return receiptsSent;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, s_payment, TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.OutcomeUnknown);
+        receiptsSent.ShouldBe(0);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem();
+    }
+
     // A call that took effect but whose output cannot be stored must not look failed: a failed step
     // invites another call, so the run stops with an unknown outcome.
     [Fact]

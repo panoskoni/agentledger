@@ -8,8 +8,10 @@ namespace AgentLedger.Common.Exceptions;
 /// </summary>
 /// <remarks>
 /// - The runner stops the run with <see cref="RunStatus.OutcomeUnknown"/> and stores
-///   <see cref="Error"/> on it. Do not catch it: a workflow that goes on acts as if the call had
-///   failed or succeeded, and nobody knows which.
+///   <see cref="Error"/> on it. Do not catch it: a workflow that goes on would act as if the call
+///   had failed or succeeded, and nobody knows which.
+/// - A workflow that catches it anyway cannot go on: every further step throws it again, and the
+///   run ends with the unknown outcome even when the workflow returns or throws another exception.
 /// - A replay of the step throws it again.
 /// </remarks>
 public sealed class ToolOutcomeUnknownException : Exception

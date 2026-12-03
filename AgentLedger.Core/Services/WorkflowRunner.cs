@@ -166,6 +166,7 @@ public class WorkflowRunner(
         try
         {
             var output = await workflow.RunAsync(context, input, cancellationToken);
+            context.ThrowIfAnOutcomeIsUnknown();
             context.EnsureEveryRecordedStepWasReplayed();
 
             finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), UpdatedAt = timeProvider.GetUtcNow() };
@@ -183,12 +184,14 @@ public class WorkflowRunner(
 
             throw new OperationCanceledException($"The host stopped while run {run.RunId} ran; the run resumes after its last recorded step.", exception, cancellationToken);
         }
-        catch (ToolOutcomeUnknownException exception)
+        catch (Exception exception) when (exception is not AgentLedgerException && context.UnknownOutcome is { } unknownOutcome)
         {
             // A call that is not safe to retry ended without an answer, and no check could settle
             // it. The run stops instead of calling the tool again; a person settles the outcome.
-            finished = run with { Status = RunStatus.OutcomeUnknown, Error = exception.Error, UpdatedAt = timeProvider.GetUtcNow() };
-            failure = exception;
+            // The context remembers the outcome, so a workflow that caught the exception, wrapped
+            // it or threw another one still ends here.
+            finished = run with { Status = RunStatus.OutcomeUnknown, Error = unknownOutcome.Error, UpdatedAt = timeProvider.GetUtcNow() };
+            failure = unknownOutcome;
         }
         catch (Exception exception) when (exception is not AgentLedgerException)
         {
