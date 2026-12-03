@@ -32,8 +32,11 @@ internal sealed class WorkflowContext(
     private const string UtcNowStepName = ReservedPrefix + "utc-now";
     private const string NewIdStepName = ReservedPrefix + "new-id";
 
-    private static readonly Type? s_functionInvokingChatClientType =
-        Type.GetType("Microsoft.Extensions.AI.FunctionInvokingChatClient, Microsoft.Extensions.AI", throwOnError: false);
+    private const string FunctionInvokingChatClientTypeName = "Microsoft.Extensions.AI.FunctionInvokingChatClient, Microsoft.Extensions.AI";
+
+    // Kept once found. Until then every model call looks again, because a host can load
+    // Microsoft.Extensions.AI after the first model call, for example from a plugin.
+    private static Type? s_functionInvokingChatClientType;
 
     private readonly Dictionary<string, int> _occurrences = [];
     private int _nextSequence;
@@ -184,7 +187,8 @@ internal sealed class WorkflowContext(
     // by name, because AgentLedger references only the abstractions of Microsoft.Extensions.AI.
     private static void EnsureNoFunctionInvocation(IChatClient chatClient, string name)
     {
-        if (s_functionInvokingChatClientType is not null && chatClient.GetService(s_functionInvokingChatClientType) is not null)
+        var functionInvokingChatClientType = s_functionInvokingChatClientType ??= Type.GetType(FunctionInvokingChatClientTypeName, throwOnError: false);
+        if (functionInvokingChatClientType is not null && chatClient.GetService(functionInvokingChatClientType) is not null)
         {
             throw new AgentLedgerException(
                 ErrorCodes.ChatClientInvokesFunctions,
