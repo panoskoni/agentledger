@@ -17,6 +17,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     private string? _failingStepName;
     private string? _failingCompletionName;
     private RunStatus? _failingRunStatus;
+    private Exception? _renewalFailure;
 
     /// <summary>
     /// Completes with the result of the first renewal of a lease, so a test can wait for a
@@ -46,6 +47,16 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     public void FailNextUpdateTo(RunStatus status)
     {
         _failingRunStatus = status;
+    }
+
+    /// <summary>
+    /// Fails the next renewal of a lease with this exception, for example the
+    /// <see cref="TaskCanceledException"/> of a client that timed out; <see cref="FirstRenewal"/>
+    /// then waits for the renewal after it.
+    /// </summary>
+    public void FailNextRenewalWith(Exception exception)
+    {
+        _renewalFailure = exception;
     }
 
     public Task CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
@@ -108,6 +119,12 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
 
     public async Task<RunLease?> RenewLeaseAsync(RunLease lease, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken = default)
     {
+        if (_renewalFailure is { } failure)
+        {
+            _renewalFailure = null;
+            throw failure;
+        }
+
         var renewed = await inner.RenewLeaseAsync(lease, now, duration, cancellationToken);
         _renewalAttempted.TrySetResult(renewed);
 

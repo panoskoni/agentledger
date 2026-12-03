@@ -236,6 +236,48 @@ public class WorkflowRunnerTests
         await start;
     }
 
+    // A renewal that times out can surface as a cancellation that the runner did not ask for; the
+    // heartbeat must try again instead of dying, or the lease would expire under a healthy run and
+    // the run would end without releasing it.
+    [Fact]
+    public async Task StartAsync_WhenARenewalTimesOut_ShouldKeepRenewingAndReleaseTheLease()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextRenewalWith(new TaskCanceledException("The store did not answer in time."));
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("long-step", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-the-model", _ =>
+            {
+                stepEntered.SetResult();
+                return release.Task;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+
+        // Act
+        // One heartbeat at a time, until one renews after the one that timed out.
+        for (var heartbeat = 0; heartbeat < 50 && !journal.FirstRenewal.IsCompleted; heartbeat++)
+        {
+            _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
+            await Task.Delay(TimeSpan.FromMilliseconds(20), TestToken);
+        }
+
+        release.SetResult(1);
+        await start.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+
+        // Assert
+        journal.FirstRenewal.IsCompleted.ShouldBeTrue();
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+        (await _journal.TryClaimRunAsync(runId, "another-host", _timeProvider.GetUtcNow(), s_runnerOptions.LeaseDuration, TestToken)).ShouldNotBeNull();
+    }
+
     // A heartbeat that finds the lease taken over must stop the run at once, so this host does not
     // keep calling tools for a run that another host now executes.
     [Fact]

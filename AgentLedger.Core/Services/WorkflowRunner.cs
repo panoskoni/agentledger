@@ -494,8 +494,10 @@ public class WorkflowRunner : IWorkflowRunner
         }
         finally
         {
+            // The heartbeat never replaces the outcome of the work, and the lease is released
+            // whatever the heartbeat did.
             await heartbeatStop.CancelAsync();
-            await heartbeat;
+            await heartbeat.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await ReleaseLeaseAsync(lease);
         }
     }
@@ -515,10 +517,11 @@ public class WorkflowRunner : IWorkflowRunner
                 {
                     renewed = await _journal.RenewLeaseAsync(current, _timeProvider.GetUtcNow(), _options.LeaseDuration, stop);
                 }
-                catch (Exception exception) when (exception is not OperationCanceledException)
+                catch (Exception exception) when (!stop.IsCancellationRequested)
                 {
-                    // A store that fails for a moment is tried again at the next heartbeat; the lease
-                    // counts as lost only once it expired without a renewal.
+                    // A store that fails for a moment, also with a timeout that reads as a
+                    // cancellation, is tried again at the next heartbeat; the lease counts as lost
+                    // only once it expired without a renewal.
                     _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be renewed; it expires at {ExpiresAt}.", Owner, lease.RunId, current.ExpiresAt);
                     renewed = _timeProvider.GetUtcNow() < current.ExpiresAt ? current : null;
                 }
@@ -526,7 +529,7 @@ public class WorkflowRunner : IWorkflowRunner
                 if (renewed is null)
                 {
                     _logger.LogWarning("The lease of {Owner} on run {RunId} was lost; this runner stops executing the run.", Owner, lease.RunId);
-                    await leaseLost.CancelAsync();
+                    await StopTheWorkAsync(leaseLost, lease);
                     return;
                 }
 
@@ -536,6 +539,26 @@ public class WorkflowRunner : IWorkflowRunner
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
             // The work ended, so the lease needs no more renewals.
+        }
+        catch (Exception exception)
+        {
+            // A heartbeat that stops renewing would let the lease expire under work that goes on,
+            // so the work stops as if the lease were lost.
+            _logger.LogError(exception, "The heartbeat of {Owner} on run {RunId} failed; this runner stops executing the run.", Owner, lease.RunId);
+            await StopTheWorkAsync(leaseLost, lease);
+        }
+    }
+
+    // The work registers callbacks on its token, and one that throws must not end the heartbeat.
+    private async Task StopTheWorkAsync(CancellationTokenSource leaseLost, RunLease lease)
+    {
+        try
+        {
+            await leaseLost.CancelAsync();
+        }
+        catch (AggregateException exception)
+        {
+            _logger.LogWarning(exception, "A cancellation callback of run {RunId} failed while {Owner} stopped executing it.", lease.RunId, Owner);
         }
     }
 
