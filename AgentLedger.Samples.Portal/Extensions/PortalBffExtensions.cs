@@ -130,5 +130,20 @@ internal static class PortalBffExtensions
             oidc.CorrelationCookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
             oidc.NonceCookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
         }
+
+        // A user who cancels at the provider, goes back to the callback or reopens it in an old tab
+        // gets a failed callback; without this the handler throws and the browser shows a blank 500.
+        // The app on / shows the user as signed out, so a new sign-in is one click away. Only the
+        // message is logged: the callback query can carry a code, which stays out of the logs.
+        oidc.Events.OnRemoteFailure = context =>
+        {
+            var logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(PortalBffExtensions));
+            logger.LogWarning("The sign-in at the OpenID Connect provider failed and the user was sent back to the app: {Failure}", context.Failure?.Message);
+
+            context.Response.Redirect("/");
+            context.HandleResponse();
+
+            return Task.CompletedTask;
+        };
     }
 }

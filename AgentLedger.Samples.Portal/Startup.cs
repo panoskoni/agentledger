@@ -37,6 +37,8 @@ internal class Startup(IConfiguration configuration)
             await app.Services.MigratePortalDatabaseAsync();
         }
 
+        // First, because the BFF pre-processing already answers the OpenID Connect callbacks.
+        app.UseSecurityHeaders();
         app.UseBffPreProcessing();
         app.UseStaticFiles();
         app.UseAuthentication();
