@@ -1,6 +1,12 @@
 # Changelog
 
 ## vNext
+- Adds durable workflow runs: journaled steps, resume after the last recorded step and the in-memory journal store. ([#2](https://github.com/panoskoni/agentledger/issues/2))
+  - `IWorkflow<TInput, TOutput>`, `IWorkflowContext`, `IWorkflowRunner` and `IJournalStore` in `AgentLedger.Common`; `WorkflowRunner` and `InMemoryJournalStore` in `AgentLedger.Core`.
+  - `AddAgentLedger()` registers the runner, the catalog and the in-memory store; `AddAgentLedgerWorkflow<TWorkflow>()` registers a workflow by its name.
+  - A resumed run replays every finished step from the journal and fails with `AGLC0201-01` when the code no longer matches it.
+  - `GetUtcNowAsync()` and `NewIdAsync()` record the time and new ids, so a resumed run sees the values of its first attempt.
+  - Every test project writes a TRX report and a Cobertura coverage file; CI uploads them and caches the NuGet packages.
 - Adds the solution skeleton, the shared build settings and the CI workflow. ([#1](https://github.com/panoskoni/agentledger/issues/1))
   - `AgentLedger.Common`, `AgentLedger.Core`, `AgentLedger.Hosting`, the refund agent sample host and `AgentLedger.Core.Tests`.
   - Debug builds treat compiler, analyzer and code style warnings as errors; a new package advisory stays a warning.
