@@ -18,6 +18,7 @@ This document records the decisions behind AgentLedger and the alternatives that
 13. [Errors](#13-errors)
 14. [Branches, issues and releases](#14-branches-issues-and-releases)
 15. [Runs, steps and the journal](#15-runs-steps-and-the-journal)
+16. [Model calls, tools and retry budgets](#16-model-calls-tools-and-retry-budgets)
 
 ## 1. Purpose
 An agent workflow chains model calls and tool calls, and any of them can fail halfway: a process restarts during a deployment, a tool call times out, a host runs out of memory. Most agent frameworks then either start the run again, which repeats work that already happened (a second refund, a second email), or drop the run.
@@ -167,3 +168,32 @@ Together these rules make every step effectively once: a finished step is never 
 - **The original exception type on a replay:** rejected, because the original exception no longer exists on a replay; the journal keeps only its type name and message, so both attempts throw `StepFailedException`.
 - **A store failure as a failure of the run:** rejected, because a database that is gone for a moment would fail runs whose workflow did nothing wrong, for good.
 - **Workflows resolved from the root service provider:** rejected, because every resume would leave the disposable dependencies of a workflow in the root container until the host stops, and scoped dependencies could not be resolved at all.
+
+## 16. Model calls, tools and retry budgets
+**Decision:**
+- **Model calls:** `context.CallModelAsync(name, chatClient, messages, options, budget)` sends the messages through an `IChatClient` in a named step and journals the `ChatResponse`. A model call is safe to retry, so it runs within a retry budget. `AgentLedger.Common` references `Microsoft.Extensions.AI.Abstractions` for it, which brings no further package on .NET 10.
+- **Tool calls of the model:** the chat client must not invoke functions itself. The workflow calls each tool the model asks for with `CallToolAsync`, so every tool call is a step of its own with the rules of its safety. A client with `FunctionInvokingChatClient` fails with `AGLC0402-01` before the call, and a response with function results fails the step, because the functions ran already.
+- **What is stored of a model call:** only the response, with the JSON options of Microsoft.Extensions.AI, because its content types are polymorphic. The messages are not stored: they are often large, they may contain personal data, and the code builds them the same way on every attempt.
+- **The tool contract:** `ITool<TInput, TOutput>` has a name, a `ToolPolicy` and `InvokeAsync(input, call)`; `ICheckableTool<TInput, TOutput>` adds `CheckAsync(input, call)`, which answers with the closed `ToolCheck`: `Done(output)`, `NotDone` or `Unknown`. The policy names the safety (`SafeToRetry`, `NeverRetried` or `Checkable`) and the budgets; a checkable tool without a check fails with `AGLC0401-02`.
+- **Idempotency key:** `{runId}:{stepName}`. It is the same on every attempt and every resume, so a target that deduplicates sees one request, and it reads well in the logs of the target.
+- **Write-ahead record:** a call to a tool that is never retried or checkable is appended as `Started` before the call, and `IJournalStore.CompleteStepAsync` replaces that record with the outcome, in one atomic operation that fails with `AGLS0101-03` when the position holds no started step of that name. A step thus changes at most once after it is appended.
+- **Unknown outcomes:** for a tool that is not safe to retry, every exception means that the outcome is unknown, including a timeout and a host that stops in the middle of the call, except `ToolRejectedException`, which a tool throws when the target answered that the call did nothing. A checkable tool is then checked within its check budget: `Done` completes the step with the output the target knows, and `NotDone` fails it, so the workflow decides whether to call again under another step name. `Unknown`, a check that keeps failing and a tool that is never retried stop the run with `RunStatus.OutcomeUnknown` and the step with `StepStatus.OutcomeUnknown`; a person settles the outcome, through the API that arrives with the approvals of #4. A started record without an outcome, left by a stopping host or a store that failed, is settled the same way on resume.
+- **Retry budgets:** `RetryBudget` sets the number of attempts, the timeout of each attempt and the base delay of an exponential, jittered wait. Polly (`Polly.Core`, in `AgentLedger.Core` only) runs the budget on the `TimeProvider` of the runner, so the tests move a fake clock through the waits and timeouts. Tools that are safe to retry, model calls and checks are retried; a tool that is not safe to retry has exactly one attempt, and any other budget fails with `AGLC0401-01`. Only the outcome is journaled; every failed attempt is logged.
+- **Default budgets:**
+
+| Call | Attempts | Timeout of an attempt | Base delay |
+|------|----------|-----------------------|------------|
+| Model call | 3 | 100 s, the default timeout of `HttpClient`, so a long completion is never cut shorter than the client would cut it | 2 s, enough for most rate limits to clear |
+| Tool, safe to retry | 3 | 30 s, far longer than a healthy read takes | 1 s |
+| Tool, never retried or checkable | 1 | 30 s, long enough for a payment API and short enough that a call that hangs becomes an unknown outcome while the run is watched | none |
+| Check | 3 | 10 s, ample for one lookup | 1 s |
+
+**Alternatives considered:**
+- **A chat client that journals every call by itself:** rejected, because its steps would get hidden names, and their positions would depend on what happens inside the client pipeline.
+- **Function invocation inside the model step:** rejected, because a step that is interrupted would run all its tools again, and their safety rules would not apply.
+- **Storing the prompt next to the response:** rejected for the journal; the traces of #5 show the messages of a call while it is debugged.
+- **The safety told by the interface alone:** rejected, because the safety should be readable on the tool itself, next to its budgets.
+- **A second record for the outcome of a started call:** rejected, because the positions in the journal would no longer match the calls of the workflow.
+- **Calling a tool again after its check answered `NotDone`:** rejected as an automatic step, because the first request could still be on its way to the target; the workflow can decide it.
+- **`Microsoft.Extensions.Resilience`:** rejected, because it would bring dependency injection and telemetry packages into the engine; `Polly.Core` alone is enough.
+- **A hand-written retry loop:** rejected, because Polly already handles jitter, timeouts and the fake clock.
