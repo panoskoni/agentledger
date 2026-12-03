@@ -16,6 +16,7 @@ if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }
 
+$testedProjects = 0
 $failedProjects = @()
 foreach ($project in Get-ChildItem -Directory -Filter "*Tests") {
   # Helper projects such as AgentLedger.CommonTests contain no tests and are skipped.
@@ -27,10 +28,18 @@ foreach ($project in Get-ChildItem -Directory -Filter "*Tests") {
   $assembly = Join-Path $project.FullName "bin/$Configuration/net10.0/$($project.Name).dll"
 
   Write-Host "Running $($project.Name)."
+  $testedProjects++
   dotnet $assembly
   if ($LASTEXITCODE -ne 0) {
     $failedProjects += $project.Name
   }
+}
+
+# Finding nothing to run is a failure: a renamed folder or a changed project file must not turn
+# into a green run with zero tests.
+if ($testedProjects -eq 0) {
+  Write-Host "No test project was found."
+  exit 1
 }
 
 if ($failedProjects.Count -gt 0) {

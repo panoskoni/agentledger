@@ -5,12 +5,15 @@
 # same way run-tests.ps1 does it, so both scripts behave alike. Integration tests start
 # PostgreSQL in Docker through Testcontainers, so Docker must be running for them.
 set -euo pipefail
+# Without a match, *Tests/ expands to nothing instead of the literal pattern.
+shopt -s nullglob
 
 configuration="${1:-Debug}"
 cd "$(dirname "$0")"
 
 dotnet build AgentLedger.slnx --configuration "$configuration"
 
+tested_projects=0
 failed_projects=()
 for project in *Tests/; do
   name="${project%/}"
@@ -23,10 +26,18 @@ for project in *Tests/; do
   assembly="$name/bin/$configuration/net10.0/$name.dll"
 
   echo "Running $name."
+  tested_projects=$((tested_projects + 1))
   if ! dotnet "$assembly"; then
     failed_projects+=("$name")
   fi
 done
+
+# Finding nothing to run is a failure: a renamed folder or a changed project file must not turn
+# into a green run with zero tests.
+if [ "$tested_projects" -eq 0 ]; then
+  echo "No test project was found."
+  exit 1
+fi
 
 if [ "${#failed_projects[@]}" -gt 0 ]; then
   echo "Failed test projects: ${failed_projects[*]}."
