@@ -1,6 +1,8 @@
 # Changelog
 
 ## vNext
+
+## 0.1.0
 - Adds tracing and metrics, the refund agent sample with a crash demo, and the packages of release 0.1.0. ([#5](https://github.com/panoskoni/agentledger/issues/5))
   - Runs and steps emit spans and metrics through `System.Diagnostics`, under the names in `AgentLedgerDiagnostics`; the library references no OpenTelemetry package.
   - Each execution of a run is an `invoke_workflow {workflow}` span, a tool call an `execute_tool {tool}` span and any other step a `step {name}` span, following semantic-conventions-genai 0.1.0, which is still in development. A replayed step gets no span, and a retry is an event on the span of its step.
@@ -11,7 +13,7 @@
   - Every log line of an execution is in a scope with the run id and the workflow name.
   - The refund agent sample reads a request with a model, looks the order up, waits for an approval above 100 EUR and pays the refund through a fake payment API that answers late at random. It runs with a scripted model by default, or any OpenAI-compatible endpoint.
   - `compose.yaml` runs the sample with PostgreSQL and the Aspire dashboard on this machine only, and `demo/crash-demo.ps1` crashes the agent right after the payment API answered a charge and proves the refund is paid once; CI runs the demo and packs the libraries.
-  - The libraries are packed with symbols, Source Link and package validation, and `release.yml` publishes them to nuget.org from `v*` tags with trusted publishing, after the tests ran in a job of their own; a release that failed halfway can be run again.
+  - The libraries are packed with embedded symbols, Source Link and package validation, and `release.yml` publishes them as files of the GitHub release of each `v*` tag, after the tests ran in a job of their own; they are not on nuget.org. A release that failed halfway can be run again, and uploads only the packages it is missing.
   - A journal created by a build before 0.1.0 must be recreated, because the initial migration changed under the same id.
 - Adds the PostgreSQL journal store, leases on runs, the background resumer and approvals. ([#4](https://github.com/panoskoni/agentledger/issues/4))
   - `AgentLedger.EntityFrameworkCore` keeps the journal in PostgreSQL through EF Core 10.0.15 and Npgsql 10.0.4, in the `agentledger` schema. `AddAgentLedgerPostgreSql()` replaces the in-memory store, and `MigrateAgentLedgerDatabaseAsync()` applies the migrations.

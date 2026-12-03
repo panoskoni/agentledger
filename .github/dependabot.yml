@@ -1,0 +1,31 @@
+# Keeps the versions of the GitHub Actions and of the base images of the sample current, one pull
+# request per update, into develop.
+#
+# NuGet packages get no version updates on purpose: the libraries stay on the lowest versions that
+# work (DESIGN.md section 18), so a host is not forced onto newer packages. Dependabot security
+# updates, switched on in the repository settings, still raise a pull request for a package with
+# a known vulnerability.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directories:
+      - /AgentLedger.Samples.RefundAgent
+      - /AgentLedger.Samples.FakePayments
+    target-branch: develop
+    schedule:
+      interval: weekly
+
+  # The images of the compose file: PostgreSQL and the dashboard. The PostgreSQL image of the
+  # integration tests is pinned in their fixture and is kept in step with this one by hand.
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
