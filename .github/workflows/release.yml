@@ -76,7 +76,8 @@ jobs:
 
       # The public API is compared with the packages of the release that AgentLedgerApiBaseline in
       # Directory.Build.props names; the pack finds them in artifacts/baseline, which the upload
-      # below leaves out, because it takes only the packages directly in artifacts.
+      # below leaves out, because it takes only the packages directly in artifacts. A library without
+      # its package there would pack without the comparison, so a missing one fails the step.
       - name: Download the packages of the baseline release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,6 +88,12 @@ jobs:
             exit 1
           fi
           gh release download "v$baseline" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --dir artifacts/baseline
+          for project in AgentLedger.Common AgentLedger.Core AgentLedger.Hosting AgentLedger.EntityFrameworkCore; do
+            if [[ ! -f "artifacts/baseline/$project.$baseline.nupkg" ]]; then
+              echo "::error::Release v$baseline has no $project.$baseline.nupkg to compare the public API with."
+              exit 1
+            fi
+          done
 
       # The version is the tag without its "v"; the libraries are packed by name, because the web
       # samples are not packages.
