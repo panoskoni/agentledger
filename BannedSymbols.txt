@@ -1,0 +1,6 @@
+M:System.Guid.NewGuid;Use Guid.CreateVersion7() so identifiers sort by creation time.
+P:System.DateTime.Now;Use TimeProvider so the clock can be controlled in tests.
+P:System.DateTime.Today;Use TimeProvider so the clock can be controlled in tests.
+P:System.DateTime.UtcNow;Use TimeProvider so the clock can be controlled in tests.
+P:System.DateTimeOffset.Now;Use TimeProvider so the clock can be controlled in tests.
+P:System.DateTimeOffset.UtcNow;Use TimeProvider so the clock can be controlled in tests.

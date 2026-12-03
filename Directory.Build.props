@@ -1,0 +1,42 @@
+<Project>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- On for the library, because package users rely on the null annotations. Guard
+         clauses still check every public argument. -->
+    <Nullable>enable</Nullable>
+    <!-- XML docs feed IntelliSense for package users; not every member needs one. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- The .editorconfig rules run in the build, so a style warning fails Debug builds like any
+         other warning, locally and in CI. -->
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <Authors>Panagiotis Koninis</Authors>
+    <Copyright>Copyright (c) 2026 Panagiotis Koninis</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/panoskoni/agentledger</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/panoskoni/agentledger</RepositoryUrl>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- A new security advisory against a pinned package stays a warning: it must not turn CI red
+         without a code change. It is fixed in its own dependency bump. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+  </PropertyGroup>
+
+  <!-- Test projects may use Guid.NewGuid() and the system clock freely; everything else goes
+       through Guid.CreateVersion7() and TimeProvider. EndsWith, not Contains, so a shipped
+       project such as a test-support package keeps the rule. -->
+  <ItemGroup Condition="!$(MSBuildProjectName.EndsWith('Tests'))">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
+  </ItemGroup>
+
+</Project>

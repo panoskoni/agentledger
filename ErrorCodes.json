@@ -1,0 +1,4 @@
+{
+  "format": "AGL, then C for a caller mistake or S for an internal failure, then a 4-digit error and a 2-digit variant, for example AGLC0101-01.",
+  "codes": []
+}
