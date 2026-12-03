@@ -110,6 +110,26 @@ public class InMemoryJournalStoreTests
         second.ShouldBeEmpty();
     }
 
+    // A run that was claimed and given back, for example because it failed, must go behind the
+    // runs that were not claimed since, or a run that fails on every resume would take every claim.
+    [Fact]
+    public async Task ClaimRunsAsync_GivenARunClaimedBefore_ShouldClaimItAfterTheOthers()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.CreateRunAsync(CreateRun() with { RunId = s_secondRunId, UpdatedAt = s_startedAt.AddSeconds(1) }, cancellationToken: TestToken);
+        var firstClaim = (await _sut.ClaimRunsAsync("host-a", s_startedAt.AddSeconds(10), s_leaseDuration, maxCount: 1, TestToken)).ShouldHaveSingleItem();
+        await _sut.ReleaseLeaseAsync(firstClaim, TestToken);
+
+        // Act
+        var secondClaim = await _sut.ClaimRunsAsync("host-a", s_startedAt.AddSeconds(11), s_leaseDuration, maxCount: 1, TestToken);
+
+        // Assert
+        firstClaim.RunId.ShouldBe(s_runId);
+        secondClaim.ShouldHaveSingleItem().RunId.ShouldBe(s_secondRunId);
+        (await _sut.GetRunAsync(s_runId, TestToken)).ShouldNotBeNull().UpdatedAt.ShouldBe(s_startedAt.AddSeconds(10));
+    }
+
     #endregion
 
     #region RenewLeaseAsync

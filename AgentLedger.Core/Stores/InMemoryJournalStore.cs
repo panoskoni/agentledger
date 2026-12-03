@@ -150,7 +150,7 @@ public sealed class InMemoryJournalStore : IJournalStore
                     .Where(entry => entry.NeedsWork(now) && !entry.HasLiveLease(now))
                     .OrderBy(entry => entry.Run.UpdatedAt)
                     .Take(maxCount)
-                    .Select(entry => entry.Claim(owner, now + duration))
+                    .Select(entry => entry.ClaimForResumer(owner, now, now + duration))
             ];
 
             return Task.FromResult(leases);
@@ -248,6 +248,15 @@ public sealed class InMemoryJournalStore : IJournalStore
             LeaseExpiresAt = expiresAt;
 
             return new RunLease { RunId = Run.RunId, Owner = owner, FencingToken = FencingToken, ExpiresAt = expiresAt };
+        }
+
+        // A resumer's claim also moves the run to the back of the queue, so a run that fails on
+        // every resume does not take every claim.
+        public RunLease ClaimForResumer(string owner, DateTimeOffset now, DateTimeOffset expiresAt)
+        {
+            Run = Run with { UpdatedAt = now };
+
+            return Claim(owner, expiresAt);
         }
     }
 }

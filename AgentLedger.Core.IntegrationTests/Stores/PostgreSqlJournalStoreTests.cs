@@ -235,6 +235,28 @@ public sealed class PostgreSqlJournalStoreTests(PostgreSqlFixture fixture) : IAs
         afterTheDeadline.ShouldHaveSingleItem().RunId.ShouldBe(s_runId);
     }
 
+    // A run that was claimed and given back, for example because it failed, must go behind the
+    // runs that were not claimed since, or a run that fails on every resume would take every claim.
+    [Fact]
+    public async Task ClaimRunsAsync_GivenARunClaimedBefore_ShouldClaimItAfterTheOthers()
+    {
+        // Arrange
+        var sut = await CreateStoreAsync();
+        var secondRunId = Guid.CreateVersion7(s_now.AddSeconds(1));
+        await sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await sut.CreateRunAsync(CreateRun() with { RunId = secondRunId, UpdatedAt = s_now.AddSeconds(1) }, cancellationToken: TestToken);
+        var firstClaim = (await sut.ClaimRunsAsync("host-a", s_now.AddSeconds(10), s_leaseDuration, maxCount: 1, TestToken)).ShouldHaveSingleItem();
+        await sut.ReleaseLeaseAsync(firstClaim, TestToken);
+
+        // Act
+        var secondClaim = await sut.ClaimRunsAsync("host-a", s_now.AddSeconds(11), s_leaseDuration, maxCount: 1, TestToken);
+
+        // Assert
+        firstClaim.RunId.ShouldBe(s_runId);
+        secondClaim.ShouldHaveSingleItem().RunId.ShouldBe(secondRunId);
+        (await sut.GetRunAsync(s_runId, TestToken)).ShouldNotBeNull().UpdatedAt.ShouldBe(s_now.AddSeconds(10));
+    }
+
     #endregion
 
     #region RenewLeaseAsync

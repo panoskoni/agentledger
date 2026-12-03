@@ -158,8 +158,10 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
         var waiting = (short)RunStatus.Waiting;
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
 
-        // SKIP LOCKED leaves the rows another resumer is claiming in the same moment to that resumer,
-        // so two hosts never claim one run, and neither waits for the other.
+        // FOR UPDATE locks the candidates, and SKIP LOCKED leaves the rows another resumer is claiming
+        // in the same moment to that resumer, so two hosts never claim one run, and neither waits
+        // for the other. The claim sets updated_at, so a run that fails on every resume goes to the
+        // back of the queue instead of taking every claim.
         var claimed = await context.Database
             .SqlQuery<ClaimedRun>($"""
                 WITH candidates AS (
@@ -171,7 +173,7 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
                     LIMIT {maxCount}
                     FOR UPDATE SKIP LOCKED)
                 UPDATE agentledger.runs AS runs
-                SET lease_owner = {owner}, lease_expires_at = {expiresAt}, fencing_token = runs.fencing_token + 1
+                SET lease_owner = {owner}, lease_expires_at = {expiresAt}, fencing_token = runs.fencing_token + 1, updated_at = {now}
                 FROM candidates
                 WHERE runs.run_id = candidates.run_id
                 RETURNING runs.run_id AS "RunId", runs.fencing_token AS "FencingToken"

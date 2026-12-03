@@ -95,8 +95,10 @@ public interface IJournalStore
     /// deadline passed, which the resumer ends as expired.
     /// </summary>
     /// <remarks>
-    /// Two resumers that claim at the same time must never get the same run; the PostgreSQL store
-    /// skips the rows another transaction has locked.
+    /// - Two resumers that claim at the same time must never get the same run; the PostgreSQL store
+    ///   skips the rows another transaction has locked.
+    /// - The claim sets <see cref="WorkflowRun.UpdatedAt"/> to <paramref name="now"/>, so a run that
+    ///   fails on every resume goes to the back of the queue instead of taking every claim.
     /// </remarks>
     Task<IReadOnlyList<RunLease>> ClaimRunsAsync(string owner, DateTimeOffset now, TimeSpan duration, int maxCount, CancellationToken cancellationToken = default);
 

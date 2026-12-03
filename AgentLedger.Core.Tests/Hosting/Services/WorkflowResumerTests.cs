@@ -14,6 +14,7 @@ namespace AgentLedger.Core.Tests.Hosting.Services;
 public class WorkflowResumerTests
 {
     private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan s_pollInterval = TimeSpan.FromSeconds(1);
 
     private readonly FakeTimeProvider _timeProvider = new(s_startTime);
     private readonly StepCounter _counter = new();
@@ -84,6 +85,41 @@ public class WorkflowResumerTests
         _counter.CountOf(1).ShouldBe(0);
     }
 
+    // Runs that fail on every resume, here because no host knows their workflow any more, stay
+    // running by design; they must not take every claim, or a newer run would never be executed.
+    [Fact]
+    public async Task ExecuteAsync_GivenRunsThatFailOnEveryResume_ShouldStillExecuteANewerRun()
+    {
+        // Arrange
+        await using var provider = CreateProvider();
+        var journal = provider.GetRequiredService<IJournalStore>();
+        var anHourEarlier = s_startTime.AddHours(-1);
+        for (var index = 0; index < new ResumerOptions().MaxConcurrentRuns; index++)
+        {
+            var failingRun = new WorkflowRun
+            {
+                RunId = Guid.CreateVersion7(anHourEarlier),
+                WorkflowName = "retired-workflow",
+                InputJson = "1",
+                Status = RunStatus.Running,
+                CreatedAt = anHourEarlier,
+                UpdatedAt = anHourEarlier
+            };
+            await journal.CreateRunAsync(failingRun, cancellationToken: TestToken);
+        }
+
+        var runner = provider.GetRequiredService<IWorkflowRunner>();
+        var runId = await runner.EnqueueAsync(provider.GetRequiredService<CountingWorkflow>(), 3, TestToken);
+
+        // Act
+        await StartHostedServicesAsync(provider);
+        var run = await WaitForStatusAsync(runner, runId, RunStatus.Completed, advanceTheClock: true);
+        await StopHostedServicesAsync(provider);
+
+        // Assert
+        run.OutputJson.ShouldBe("6");
+    }
+
     #endregion
 
     private ServiceProvider CreateProvider()
@@ -95,7 +131,7 @@ public class WorkflowResumerTests
         services.AddAgentLedger();
         services.AddAgentLedgerWorkflow<CountingWorkflow>();
         services.AddAgentLedgerWorkflow<RefundApprovalWorkflow>();
-        services.AddAgentLedgerResumer(new ResumerOptions { PollInterval = TimeSpan.FromSeconds(1) });
+        services.AddAgentLedgerResumer(new ResumerOptions { PollInterval = s_pollInterval });
 
         return services.BuildServiceProvider(validateScopes: true);
     }
@@ -117,8 +153,9 @@ public class WorkflowResumerTests
     }
 
     // The resumer runs in the background, so the test waits for the run in real time, with a limit
-    // that fails the test instead of hanging it.
-    private static async Task<WorkflowRun> WaitForStatusAsync(IWorkflowRunner runner, Guid runId, RunStatus status)
+    // that fails the test instead of hanging it. A test that needs more than the first look of the
+    // resumer moves the fake clock by one poll interval between its checks.
+    private async Task<WorkflowRun> WaitForStatusAsync(IWorkflowRunner runner, Guid runId, RunStatus status, bool advanceTheClock = false)
     {
         for (var attempt = 0; attempt < 500; attempt++)
         {
@@ -126,6 +163,11 @@ public class WorkflowResumerTests
             if (run?.Status == status)
             {
                 return run;
+            }
+
+            if (advanceTheClock)
+            {
+                _timeProvider.Advance(s_pollInterval);
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(20), TestToken);

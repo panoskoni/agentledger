@@ -45,7 +45,7 @@ public sealed record WorkflowRun
     public required DateTimeOffset CreatedAt { get; init; }
 
     /// <summary>
-    /// The time the run last changed state.
+    /// The time the run last changed state, or was last claimed by a resumer.
     /// </summary>
     public required DateTimeOffset UpdatedAt { get; init; }
 
