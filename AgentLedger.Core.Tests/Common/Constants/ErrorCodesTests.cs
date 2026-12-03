@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using AgentLedger.Common.Constants;
 
-namespace AgentLedger.Core.Tests.Errors;
+namespace AgentLedger.Core.Tests.Common.Constants;
 
 public partial class ErrorCodesTests
 {
@@ -57,6 +57,7 @@ public partial class ErrorCodesTests
     [GeneratedRegex(@"^AGL[CS]\d{4}-\d{2}$")]
     private static partial Regex AglFormat();
 
+    // Every public string constant of ErrorCodes is a code; the class holds nothing else.
     private static string[] GetCodesInSource()
     {
         return
@@ -73,12 +74,19 @@ public partial class ErrorCodesTests
         var path = Path.Combine(AppContext.BaseDirectory, "ErrorCodes.json");
         using var document = JsonDocument.Parse(File.ReadAllText(path));
 
-        return
-        [
-            .. document.RootElement
-                .GetProperty("codes")
-                .EnumerateArray()
-                .Select(entry => entry.GetProperty("code").GetString()!)
-        ];
+        var codes = new List<string>();
+        foreach (var entry in document.RootElement.GetProperty("codes").EnumerateArray())
+        {
+            // A broken entry fails with a message that names it, instead of a KeyNotFoundException.
+            if (!entry.TryGetProperty("code", out var code) || code.GetString() is not { } value)
+            {
+                Assert.Fail($"An entry in ErrorCodes.json has no \"code\": {entry}");
+                continue;
+            }
+
+            codes.Add(value);
+        }
+
+        return [.. codes];
     }
 }
