@@ -46,9 +46,31 @@ public static class ErrorCodes
     public const string RunNotFound = "AGLC0301-01";
 
     /// <summary>
-    /// The run is executing already, so a second caller would run its next step a second time.
+    /// The run is executing already, in this runner or under the lease of another host, so a second
+    /// caller would run its next step a second time.
     /// </summary>
     public const string RunAlreadyActive = "AGLC0302-01";
+
+    /// <summary>
+    /// A decision arrived for a run that does not wait for one.
+    /// </summary>
+    public const string RunNotWaiting = "AGLC0303-01";
+
+    /// <summary>
+    /// No step of the run waits for an approval under the given name; it may have its decision
+    /// already.
+    /// </summary>
+    public const string ApprovalNotWaiting = "AGLC0303-02";
+
+    /// <summary>
+    /// The decision arrived after the approval expired; the run ends as expired instead.
+    /// </summary>
+    public const string ApprovalExpired = "AGLC0303-03";
+
+    /// <summary>
+    /// A settlement arrived for a step whose outcome is not unknown.
+    /// </summary>
+    public const string OutcomeNotUnknown = "AGLC0304-01";
 
     /// <summary>
     /// The policy of a tool or the budget of a model call cannot be applied: a retry budget is out
@@ -92,4 +114,10 @@ public static class ErrorCodes
     /// The journal store failed to write a step or the outcome of a run; the run stays running.
     /// </summary>
     public const string JournalWriteFailed = "AGLS0201-01";
+
+    /// <summary>
+    /// The lease of this host on the run was taken over by another host, so this host may no longer
+    /// write to the run; the other host continues it.
+    /// </summary>
+    public const string LeaseLost = "AGLS0301-01";
 }
