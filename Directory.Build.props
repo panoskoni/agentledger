@@ -16,6 +16,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
+    <VersionPrefix>0.1.0</VersionPrefix>
     <Authors>Panagiotis Koninis</Authors>
     <Copyright>Copyright (c) 2026 Panagiotis Koninis</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
