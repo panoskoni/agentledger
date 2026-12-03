@@ -1,0 +1,93 @@
+<#
+.SYNOPSIS
+Runs the crash demo: the refund agent crashes right after it paid a refund, starts again, and
+finishes the run without paying the refund a second time.
+
+.DESCRIPTION
+1. Starts the sample with Docker Compose.
+2. Asks for a refund of 60 EUR for order-1002, the order the compose file makes crash.
+3. Waits for the agent to crash after the payment API charged the refund, before the journal
+   recorded the call.
+4. Starts the agent again and waits for its resumer to finish the run: it checks the payment API
+   instead of paying again.
+5. Fails unless the run completed and the payment API holds exactly one charge for it.
+
+The services keep running afterwards, so the run and its traces can be looked at; stop them with
+"docker compose down".
+#>
+[CmdletBinding()]
+param(
+    [string] $AgentUrl = "http://localhost:8080",
+    [string] $PaymentsUrl = "http://localhost:8081",
+
+    # The lease of the crashed host must expire (30 seconds) and the resumer must look again
+    # (every 10 seconds); 3 minutes leaves room for a slow machine.
+    [int] $TimeoutSeconds = 180
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+
+function Wait-Until([string] $Description, [scriptblock] $Condition) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            if (& $Condition) {
+                return
+            }
+        }
+        catch {
+            # Not there yet, for example a host that is still starting.
+        }
+
+        Start-Sleep -Seconds 1
+    }
+
+    throw "Timed out after $TimeoutSeconds seconds waiting for $Description."
+}
+
+function Test-AgentRunning {
+    $containerId = docker compose ps --all --quiet refund-agent
+    return (docker inspect --format "{{.State.Running}}" $containerId) -eq "true"
+}
+
+Push-Location (Split-Path -Parent $PSScriptRoot)
+try {
+    Write-Host "Starting the sample..."
+    docker compose up --detach --build --wait
+    if ($LASTEXITCODE -ne 0) {
+        throw "docker compose up failed."
+    }
+
+    Wait-Until "the refund agent" { (Invoke-RestMethod "$AgentUrl/health").status -eq "Healthy" }
+    Wait-Until "the payment API" { (Invoke-RestMethod "$PaymentsUrl/health").status -eq "Healthy" }
+
+    $request = @{ text = "Please refund 60 EUR for order-1002, the parcel arrived empty." } | ConvertTo-Json
+    $runId = (Invoke-RestMethod -Method Post "$AgentUrl/refunds" -ContentType "application/json" -Body $request).runId
+    $idempotencyKey = "${runId}:pay-refund"
+    Write-Host "Asked for a refund of order-1002; run $runId."
+
+    Wait-Until "the refund agent to crash after the payment" { -not (Test-AgentRunning) }
+    $charges = @(Invoke-RestMethod "$PaymentsUrl/charges?idempotencyKey=$idempotencyKey")
+    Write-Host "The refund agent crashed after the payment; the payment API holds $($charges.Count) charge for the run."
+
+    Write-Host "Starting the refund agent again..."
+    docker compose start refund-agent
+    if ($LASTEXITCODE -ne 0) {
+        throw "docker compose start failed."
+    }
+
+    Wait-Until "run $runId to complete" { (Invoke-RestMethod "$AgentUrl/refunds/$runId").status -eq "Completed" }
+    $run = Invoke-RestMethod "$AgentUrl/refunds/$runId"
+    $charges = @(Invoke-RestMethod "$PaymentsUrl/charges?idempotencyKey=$idempotencyKey")
+
+    if ($run.result.outcome -ne "Refunded" -or $charges.Count -ne 1) {
+        throw "The run ended as $($run.result.outcome) with $($charges.Count) charges; expected one refund paid once."
+    }
+
+    Write-Host "The run completed after the restart with charge $($run.result.chargeId), and the payment API holds exactly 1 charge for it: the refund was paid once."
+    Write-Host "Traces: http://localhost:18888"
+}
+finally {
+    Pop-Location
+}
