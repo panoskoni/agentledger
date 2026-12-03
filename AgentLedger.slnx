@@ -6,4 +6,5 @@
   <Project Path="AgentLedger.Samples.RefundAgent/AgentLedger.Samples.RefundAgent.csproj" />
   <Project Path="AgentLedger.CommonTests/AgentLedger.CommonTests.csproj" />
   <Project Path="AgentLedger.Core.Tests/AgentLedger.Core.Tests.csproj" />
+  <Project Path="AgentLedger.Core.IntegrationTests/AgentLedger.Core.IntegrationTests.csproj" />
 </Solution>
