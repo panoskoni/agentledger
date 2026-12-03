@@ -83,7 +83,7 @@ Together these rules make every step effectively once: a finished step is never 
 - **A distributed lock service:** rejected, because the database already holds the lease.
 
 ## 9. Observability
-**Decision:** runs, steps, model calls and tool calls produce OpenTelemetry traces and metrics. Model calls follow the OpenTelemetry semantic conventions for generative AI.
+**Decision:** runs, steps, model calls and tool calls produce OpenTelemetry traces and metrics. Model calls follow the OpenTelemetry semantic conventions for generative AI. Those conventions are still marked as in development, so attribute names can change; AgentLedger follows the current version and notes every change of it in the changelog.
 
 **Alternatives considered:**
 - **Logs only:** rejected, because a run spans many calls and possibly several processes, and only a trace shows it as one unit.
@@ -103,7 +103,7 @@ Together these rules make every step effectively once: a finished step is never 
 - `AgentLedger.Samples.RefundAgent`: the sample host.
 - `AgentLedger.Core.Tests`, `AgentLedger.Core.IntegrationTests` and `AgentLedger.CommonTests`: the unit tests, the integration tests and the shared test helpers.
 
-`ProjectDependenciesTests` checks the direction of the references, so a shortcut such as the engine calling ASP.NET Core fails the build pipeline.
+`ProjectDependenciesTests` checks what restore resolved for each project, including transitive packages and shared frameworks, so a shortcut such as the engine depending on ASP.NET Core fails the build pipeline even before any code uses it.
 
 **Alternatives considered:**
 - **`src/` and `tests/` folders:** rejected, because the flat layout keeps every project one level deep and the solution file short.
@@ -114,9 +114,10 @@ Together these rules make every step effectively once: a finished step is never 
 - **Target:** .NET 10, the current long-term support release.
 - **Nullable reference types:** on, because package users rely on the annotations; public methods still check their arguments.
 - **Options classes:** `public sealed` with `init` properties, because the host configures them.
-- **Package versions:** pinned in each project file; there is no central package management.
+- **Package versions:** pinned in each project file; there is no central package management. The version of the library itself lives in `Directory.Build.props`.
+- **Warnings:** Debug builds treat compiler, analyzer and code style warnings as errors; the `.editorconfig` rules run in the build. A new security advisory against a pinned package stays a warning and is fixed in its own dependency bump.
 - **Banned symbols:** `BannedSymbols.txt` rejects `Guid.NewGuid()` in favour of `Guid.CreateVersion7()`, and the system clock in favour of `TimeProvider`, so expiry and timeouts can be tested with a fake clock.
-- **Tests:** xUnit v3, NSubstitute and Shouldly; the integration tests start PostgreSQL with Testcontainers. `run-tests.ps1` and `run-tests.sh` run every test project the same way locally and in GitHub Actions.
+- **Tests:** xUnit v3, NSubstitute and Shouldly; the integration tests start PostgreSQL with Testcontainers. `run-tests.ps1` and `run-tests.sh` run every test project the same way locally and in GitHub Actions, where both scripts run on Linux and Windows in Debug and Release.
 
 **Alternatives considered:**
 - **.NET 11:** rejected, because it is a standard-term release.
@@ -135,3 +136,6 @@ Together these rules make every step effectively once: a finished step is never 
 
 ## 14. Branches, issues and releases
 **Decision:** `develop` is the default branch and `main` holds the releases. Every milestone has an issue; the work happens on `feature/<issue>-Short-Title-Case-Summary` and reaches `develop` through a pull request. A release goes through `release/x.y.z`, is tagged `x.y.z-rc.N` while it is tested and `vx.y.z` when it ships.
+
+**Alternatives considered:**
+- **Trunk-based development, with short-lived branches straight into `main`:** rejected, because a release is cut from `develop` after a round of testing, and `main` always matches the latest published package.
