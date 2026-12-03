@@ -2,4 +2,5 @@
   <Project Path="AgentLedger.Common/AgentLedger.Common.csproj" />
   <Project Path="AgentLedger.Core/AgentLedger.Core.csproj" />
   <Project Path="AgentLedger.Hosting/AgentLedger.Hosting.csproj" />
+  <Project Path="AgentLedger.Samples.RefundAgent/AgentLedger.Samples.RefundAgent.csproj" />
 </Solution>
