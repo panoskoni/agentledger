@@ -32,8 +32,9 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <!-- Checks the packages after pack; from the release after 0.1.0 it also compares the public API
-         with the previous release. -->
+    <!-- Checks the packages after pack. It compares the public API with a previous release only once
+         PackageValidationBaselineVersion names one; the release after 0.1.0 sets it to 0.1.0, which
+         cannot happen earlier, because the restore needs that version on nuget.org. -->
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
 
