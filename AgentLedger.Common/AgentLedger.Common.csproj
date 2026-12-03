@@ -8,7 +8,7 @@
   <ItemGroup>
     <!-- Model calls take an IChatClient, so the contract needs the abstractions of
          Microsoft.Extensions.AI; on .NET 10 the package brings no further dependency. -->
-    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.11.1" />
   </ItemGroup>
 
   <ItemGroup>
