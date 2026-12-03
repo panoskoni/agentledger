@@ -1,6 +1,10 @@
 # Changelog
 
 ## vNext
+- Adds a guide for coding agents. ([#24](https://github.com/panoskoni/agentledger/issues/24))
+  - `AGENTS.md` lists the commands to build, test, check the React app and run the crash demo, the rules of the library that a change must keep, and the conventions of code, tests, documentation, commits and pull requests.
+  - It names the decisions an agent brings to the owner instead of making, the rules for sign-ins and secrets, and the pitfalls that already cost time once, such as a semicolon that breaks a Mermaid diagram.
+  - The README and `CONTRIBUTING.md` link to it.
 - Presents the project to the people who evaluate it. ([#19](https://github.com/panoskoni/agentledger/issues/19))
   - The README opens with what AgentLedger guarantees, the crash demo with its output and the resumed run in the dashboard, what the project demonstrates with links to the tests, and a roadmap of open issues.
   - The usage of the library, the samples and local development move to `docs/USAGE.md`; the prerequisites, the projects, testing and the conventions to `CONTRIBUTING.md`.

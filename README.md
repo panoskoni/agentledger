@@ -132,6 +132,7 @@ A run that stops halfway resumes after its last recorded step, so `look-up-order
 - [README.Tests.md](README.Tests.md): the test projects, the naming rules and the ways to run the tests.
 - [CHANGELOG.md](CHANGELOG.md): the changes of every release.
 - [SECURITY.md](SECURITY.md): the supported versions and how to report a vulnerability.
+- [AGENTS.md](AGENTS.md): the commands, the rules and the conventions for coding agents that work in this repository.
 
 ## Roadmap
 Done:
@@ -142,6 +143,7 @@ Done:
 - [#5](https://github.com/panoskoni/agentledger/issues/5) Tracing, the refund agent sample and release 0.1.0
 - [#17](https://github.com/panoskoni/agentledger/issues/17) A portal with sign-in over the refund workflows
 - [#19](https://github.com/panoskoni/agentledger/issues/19) Present the project to the people who evaluate it
+- [#24](https://github.com/panoskoni/agentledger/issues/24) A guide for coding agents
 
 Next:
 - [#20](https://github.com/panoskoni/agentledger/issues/20) Harden run creation, leases and the public API for release 0.2.0
@@ -149,4 +151,4 @@ Next:
 - Publishing to nuget.org (postponed, see [docs/DESIGN.md](docs/DESIGN.md#18-tracing-the-refund-agent-sample-and-release-010) section 18)
 
 ## How this project is built
-I designed AgentLedger and made every architecture decision; `docs/DESIGN.md` records the decisions and the alternatives I rejected. The implementation is written with agentic AI tooling under my direction, and every change reaches `develop` through a pull request that I review and merge. The issues, the design notes and the review of every change are mine; the history shows the implementation of the first milestones in one focused day in December 2026, and the work goes on in public through the issues of the roadmap.
+I designed AgentLedger and made every architecture decision; `docs/DESIGN.md` records the decisions and the alternatives I rejected. The implementation is written with agentic AI tooling under my direction, and every change reaches `develop` through a pull request that I review and merge. [AGENTS.md](AGENTS.md) gives the agents the commands, the rules of the library and the conventions they follow, and the decisions they leave to me. The issues, the design notes and the review of every change are mine; the history shows the implementation of the first milestones in one focused day in December 2026, and the work goes on in public through the issues of the roadmap.

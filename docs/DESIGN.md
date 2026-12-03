@@ -122,7 +122,7 @@ Together these rules make every step effectively once: a finished step is never 
 - **Package versions:** pinned in each project file; there is no central package management. The version of the library itself lives in `Directory.Build.props`.
 - **Warnings:** Debug builds treat compiler, analyzer and code style warnings as errors; the `.editorconfig` rules run in the build. A new security advisory against a pinned package stays a warning and is fixed in its own dependency bump.
 - **Banned symbols:** `BannedSymbols.txt` rejects `Guid.NewGuid()` in favour of `Guid.CreateVersion7()`, and the system clock in favour of `TimeProvider`, so expiry and timeouts can be tested with a fake clock.
-- **Tests:** xUnit v3, NSubstitute and Shouldly; the integration tests start PostgreSQL with Testcontainers. `run-tests.ps1` and `run-tests.sh` run every test project the same way locally and in GitHub Actions, where both scripts run on Linux and Windows in Debug and Release.
+- **Tests:** xUnit v3, NSubstitute and Shouldly; the integration tests start PostgreSQL with Testcontainers. `run-tests.ps1` and `run-tests.sh` run every test project the same way locally and in GitHub Actions, where `run-tests.sh` runs on Linux and `run-tests.ps1` on Windows, each in Debug and Release.
 
 **Alternatives considered:**
 - **.NET 11:** rejected, because it is a standard-term release.
