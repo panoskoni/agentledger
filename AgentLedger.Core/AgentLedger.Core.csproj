@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>AgentLedger.Core</PackageId>
+    <Description>The AgentLedger engine: the step journal, run resume and the retry rules for model and tool calls.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentLedger.Common\AgentLedger.Common.csproj" />
+  </ItemGroup>
+
+</Project>
