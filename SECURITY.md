@@ -14,4 +14,4 @@ AgentLedger is a personal project, so replies come on a best-effort basis, usual
 
 ## Scope
 - The packages `AgentLedger.Common`, `AgentLedger.Core`, `AgentLedger.Hosting` and `AgentLedger.EntityFrameworkCore`.
-- The refund agent sample and the fake payment API are demos for a local machine: they have no authentication on purpose, and the compose file binds their ports to the loopback interface. A finding that needs them exposed to a network is out of scope.
+- The refund agent sample, the portal and the fake payment API are demos for a local machine, and the compose file binds their ports to the loopback interface. The refund agent and the portal sign users in at Duende's public demo IdentityServer, whose users and client secret are public; the fake payment API has no authentication on purpose. A finding that needs them exposed to a network, or that rests on the public demo credentials, is out of scope; a flaw in how the portal or the agent handles tokens, sessions or ownership is in scope.

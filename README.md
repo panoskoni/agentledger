@@ -3,7 +3,7 @@
 [![CI](https://github.com/panoskoni/agentledger/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/panoskoni/agentledger/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/panoskoni/agentledger?include_prereleases&label=release)](https://github.com/panoskoni/agentledger/releases)
 
-AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. Runs, steps, model calls, tools with their safety rules and retry budgets, approvals and the background resumer work with an in-memory store and a PostgreSQL store, where hosts that share one database never execute the same run. Runs and steps produce OpenTelemetry traces and metrics, and a refund agent sample shows it all with a crash demo: the host crashes right after it paid a refund, starts again, and does not pay it twice.
+AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. Runs, steps, model calls, tools with their safety rules and retry budgets, approvals and the background resumer work with an in-memory store and a PostgreSQL store, where hosts that share one database never execute the same run. Runs and steps produce OpenTelemetry traces and metrics, and a refund agent sample shows it all with a crash demo: the host crashes right after it paid a refund, starts again, and does not pay it twice. A React portal behind a backend for frontend lets people sign in and follow their own refunds, and lets an approver decide the large ones.
 
 ## Table of contents
 - [Architecture](#architecture)
@@ -14,6 +14,7 @@ AgentLedger records every step of an AI agent workflow in a journal, so a run th
 - [Testing](#testing)
 - [Conventions](#conventions)
 - [Container build](#container-build)
+- [Portal](#portal)
 - [TODOs](#todos)
 - [How this project is built](#how-this-project-is-built)
 
@@ -41,6 +42,8 @@ flowchart LR
 - .NET SDK 10.0.401 or a later 10.0 feature band; `global.json` pins the version.
 - Docker, for the PostgreSQL integration tests and the sample; without it, set `AGENTLEDGER_SKIP_INTEGRATION_TESTS=true` to skip the integration tests (see `README.Tests.md`).
 - PowerShell 5.1 or later, or Bash, for the test scripts; the crash demo script runs in PowerShell.
+- Node.js 24, only to work on the React app of the portal outside Docker.
+- An internet connection for the portal and the crash demo: they sign in at Duende's public demo IdentityServer.
 
 ## Installation
 The packages are files of each [GitHub release](https://github.com/panoskoni/agentledger/releases) from version 0.1.0 on; they are not on nuget.org. A release candidate such as `0.1.0-rc.1` is a prerelease. The 0.x versions are previews: the API can change between minor versions.
@@ -245,6 +248,15 @@ dotnet run --project AgentLedger.Samples.RefundAgent --urls http://localhost:808
 
 The refund agent then answers on `http://localhost:8080/health`; [Container build](#container-build) shows the requests to try. The crash demo needs the PostgreSQL journal of the compose file, because a journal in memory dies with the process.
 
+The portal runs from source too, with its sessions in memory, next to the refund agent. Install the packages of the React app once, then start the host; it starts the Vite dev server of the app and opens the browser:
+
+```powershell
+npm ci --prefix AgentLedger.Samples.Portal/ClientApp
+dotnet run --project AgentLedger.Samples.Portal --launch-profile http
+```
+
+Without Bob's subject in `Refunds:Approvers` nobody can approve; start the refund agent with `--Refunds:Approvers:0 2` to make bob an approver.
+
 | Project | Purpose |
 |---------|---------|
 | `AgentLedger.Common` | The contract: `IWorkflow`, `IWorkflowContext`, `IWorkflowRunner`, `IJournalStore`, `IWorkflowCatalog`, `ITool` and `ICheckableTool`, the tool policies and retry budgets, the journal models, the error codes and the exceptions. Tool authors and store implementers reference only this project, which depends on `Microsoft.Extensions.AI.Abstractions` and nothing else. |
@@ -253,9 +265,11 @@ The refund agent then answers on `http://localhost:8080/health`; [Container buil
 | `AgentLedger.EntityFrameworkCore` | The PostgreSQL journal store on EF Core and Npgsql, its migrations, `AddAgentLedgerPostgreSql()` and `MigrateAgentLedgerDatabaseAsync()`. |
 | `AgentLedger.Samples.RefundAgent` | An ASP.NET Core host that shows the library on a refund workflow: a model reads the request, a tool looks the order up, a person approves large refunds, and a checkable tool pays them. |
 | `AgentLedger.Samples.FakePayments` | The payment API of the sample, in a service of its own: it charges every call, answers late at random, and lists the charges of an idempotency key. |
+| `AgentLedger.Samples.Portal` | The portal: a backend for frontend on Duende BFF that signs users in, keeps their tokens on the server and forwards the calls of the React app in `ClientApp` to the refund agent. |
 | `AgentLedger.CommonTests` | Shared fakes and workflows for the tests; it contains no tests. |
 | `AgentLedger.Core.Tests` | Unit tests, the dependency rules between the projects and the error code checks. |
 | `AgentLedger.Core.IntegrationTests` | Tests against PostgreSQL in a container: the store, its leases, and two hosts that share one database. |
+| `AgentLedger.Samples.RefundAgent.Tests` | Tests of the refund agent's API with signed test tokens: who may read, list, approve and settle which refund. |
 
 `docs/DESIGN.md` explains why the projects are split this way and which alternatives were rejected.
 
@@ -278,7 +292,7 @@ The script builds the solution and runs every test project. `README.Tests.md` de
 - Update `CHANGELOG.md` in its own commit, under `## vNext`; the release branch renames that heading to the version, such as `## 0.1.0`, because the release takes its notes from it.
 
 ## Container build
-`compose.yaml` runs the sample with everything it needs: the refund agent on `http://localhost:8080`, the fake payment API on `http://localhost:8081`, PostgreSQL for the journal, and the Aspire dashboard with the traces, metrics and logs of both services on `http://localhost:18888`.
+`compose.yaml` runs the sample with everything it needs: the [portal](#portal) on `http://localhost:8082`, the refund agent on `http://localhost:8080`, the fake payment API on `http://localhost:8081`, PostgreSQL for the journal, the owners of the refunds and the sessions of the portal, and the Aspire dashboard with the traces, metrics and logs of the agent and the payment API on `http://localhost:18888`.
 
 ```powershell
 docker compose up --detach --build --wait
@@ -292,12 +306,13 @@ The demo shop has three orders:
 | `order-1002` | 60 EUR | The crash demo: the host crashes right after the payment. |
 | `order-1003` | 450 EUR | Waits for a person to approve it. |
 
-A refund of `order-1003` waits until somebody decides:
+The refund agent accepts only access tokens of Duende's demo IdentityServer with the scope `api`. The portal is the easy way in; a machine caller gets a token with the client credentials of the public demo client, whose secret Duende publishes, and files and reads its own refunds. A refund of `order-1003` waits until an approver decides it, which bob does in the portal:
 
 ```powershell
-$run = Invoke-RestMethod -Method Post http://localhost:8080/refunds -ContentType application/json -Body '{"text":"Please refund 300 EUR for order-1003, the jacket does not fit."}'
-Invoke-RestMethod http://localhost:8080/refunds/$($run.runId)
-Invoke-RestMethod -Method Post http://localhost:8080/refunds/$($run.runId)/approval -ContentType application/json -Body '{"approved":true,"decidedBy":"support@example.com"}'
+$token = (Invoke-RestMethod -Method Post https://demo.duendesoftware.com/connect/token -Body @{ grant_type = 'client_credentials'; client_id = 'interactive.confidential'; client_secret = 'secret'; scope = 'api' }).access_token
+$headers = @{ Authorization = "Bearer $token" }
+$run = Invoke-RestMethod -Method Post http://localhost:8080/refunds -Headers $headers -ContentType application/json -Body '{"text":"Please refund 300 EUR for order-1003, the jacket does not fit."}'
+Invoke-RestMethod http://localhost:8080/refunds/$($run.runId) -Headers $headers
 ```
 
 The fake payment API answers 30% of the charges after the agent gave up, so some refunds show the check of an unknown outcome in their trace: the agent looks the charge up instead of paying again. By default a scripted chat client reads the requests; to use a real model, set `Model__Provider=OpenAi`, `Model__Name` and `Model__ApiKey` on the `refund-agent` service, and `Model__Endpoint` for Ollama, LM Studio or any other OpenAI-compatible endpoint.
@@ -311,10 +326,10 @@ The script runs the whole demo and fails unless the refund was paid exactly once
 
 By hand, the same steps are:
 
-1. Ask for a refund of `order-1002`. The compose file makes the agent crash right after the payment API answered the charge, before the journal recorded the call, with `Environment.FailFast`, which ends the process like a killed container. The resumer picks the run up within about 10 seconds, so wait until the agent has exited:
+1. Ask for a refund of `order-1002`, with the token of the requests above. The compose file makes the agent crash right after the payment API answered the charge, before the journal recorded the call, with `Environment.FailFast`, which ends the process like a killed container. The resumer picks the run up within about 10 seconds, so wait until the agent has exited:
 
    ```powershell
-   $run = Invoke-RestMethod -Method Post http://localhost:8080/refunds -ContentType application/json -Body '{"text":"Please refund 60 EUR for order-1002, the parcel arrived empty."}'
+   $run = Invoke-RestMethod -Method Post http://localhost:8080/refunds -Headers $headers -ContentType application/json -Body '{"text":"Please refund 60 EUR for order-1002, the parcel arrived empty."}'
    while (docker compose ps --status running --quiet refund-agent) { Start-Sleep -Seconds 1 }
    docker compose ps --all refund-agent
    ```
@@ -329,8 +344,8 @@ By hand, the same steps are:
 
    ```powershell
    docker compose start refund-agent
-   do { Start-Sleep -Seconds 2; try { $status = (Invoke-RestMethod http://localhost:8080/refunds/$($run.runId)).status } catch { $status = $null } } while ($null -eq $status -or $status -eq 'Running')
-   Invoke-RestMethod http://localhost:8080/refunds/$($run.runId)
+   do { Start-Sleep -Seconds 2; try { $status = (Invoke-RestMethod http://localhost:8080/refunds/$($run.runId) -Headers $headers).status } catch { $status = $null } } while ($null -eq $status -or $status -eq 'Running')
+   Invoke-RestMethod http://localhost:8080/refunds/$($run.runId) -Headers $headers
    Invoke-RestMethod "http://localhost:8081/charges?idempotencyKey=$($run.runId):pay-refund"
    ```
 
@@ -338,12 +353,43 @@ The run completes with the charge of step 2, and the payment API still holds exa
 
 `docker compose down --volumes` removes the services and the journal. The schema of the journal changed until 0.1.0 under the same initial migration, so a journal created by an earlier build must be removed this way before the sample runs again.
 
+## Portal
+The portal on `http://localhost:8082` shows the refunds to the people they belong to. Users sign in at Duende's public demo IdentityServer as **alice** (password `alice`) or **bob** (password `bob`); bob also approves refunds above 100 EUR. [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows both through it, with screenshots.
+
+![Alice files two refunds; the large one waits for an approval](docs/images/portal-alice.gif)
+
+![Bob approves the large refund, and the agent pays it](docs/images/portal-bob.gif)
+
+```mermaid
+sequenceDiagram
+    participant Browser as Browser<br/>React app
+    participant Bff as Portal<br/>Duende BFF
+    participant Idp as Demo IdentityServer
+    participant Agent as Refund agent
+    Browser->>Bff: /bff/login
+    Bff->>Idp: authorization code with PKCE
+    Idp-->>Bff: code, then tokens
+    Note over Bff: tokens stay in the server-side session;<br/>the browser gets a session cookie only
+    Browser->>Bff: /api/refunds with X-CSRF: 1 and the cookie
+    Bff->>Agent: /refunds with the user's access token
+    Agent-->>Browser: only the caller's own refunds
+    Browser->>Bff: /api/summary, before sign-in
+    Bff->>Agent: /refunds/summary with a client credentials token
+```
+
+- **Backend for frontend:** `AgentLedger.Samples.Portal` serves the React app and handles the sign-in with Duende BFF. The access token never reaches the browser; the app sends `X-CSRF: 1` with every call, which a cross-site form or link cannot send, and the session cookie is SameSite Strict.
+- **Two kinds of token:** the calls about a user's refunds carry that user's token; the counts on the landing page carry a client credentials token of the portal itself, so they show before anybody signed in.
+- **The refund agent decides who sees what:** a user reads and lists only their own refunds, and the refund of somebody else is a 404. Only approvers decide and settle, never their own refunds, and the decider's name comes from the token.
+- **The app:** React 19, Vite, TypeScript, react-router, MUI and TanStack Query, which polls a run while it runs or waits. `npm run check` in `AgentLedger.Samples.Portal/ClientApp` type-checks, tests, lints and builds it, as CI does.
+- **Licence:** Duende BFF is free for development, testing and personal projects. The portal runs on your own machine, in the trial mode of the BFF, which logs that it has no licence key.
+
 ## TODOs
 - [x] #1 Solution skeleton, build settings and CI
 - [x] #2 Durable step journal and run resume
 - [x] #3 Model calls, tool safety and retry budgets
 - [x] #4 PostgreSQL store, background resumer and approvals
 - [x] #5 Tracing, the refund agent sample and release 0.1.0
+- [x] #17 A portal with sign-in over the refund workflows
 
 ## How this project is built
 I designed AgentLedger and made every architecture decision; `docs/DESIGN.md` records the decisions and the alternatives I rejected. The implementation is written with agentic AI tooling under my direction, and every change reaches `develop` through a pull request that I review and merge.
