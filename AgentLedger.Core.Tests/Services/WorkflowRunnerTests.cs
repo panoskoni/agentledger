@@ -981,6 +981,30 @@ public class WorkflowRunnerTests
         exception.ErrorCode.ShouldBe(ErrorCodes.OutcomeNotUnknown);
     }
 
+    // An output of another type than the tool returns would read back as default values or fail on
+    // every resume, and could not be settled again; it must be refused while the outcome is still
+    // unknown, so the person can settle it with the right type.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenAnOutputOfAnotherType_ShouldThrowSettlementOutputMismatchAndKeepTheOutcomeUnknown()
+    {
+        // Arrange
+        var (tool, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var charge = tool.Charges.ShouldHaveSingleItem();
+        var sut = CreateRunner();
+        var wrongSettlement = new OutcomeSettlement<PaymentRequest>.TookEffect { SettledBy = "alice@example.com", Output = new PaymentRequest(charge.OrderId, charge.Amount) };
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, wrongSettlement, TestToken));
+        await sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, new OutcomeSettlement<PaymentReceipt>.TookEffect { SettledBy = "alice@example.com", Output = charge }, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.SettlementOutputMismatch);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize(charge));
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().OutputType.ShouldBe(typeof(PaymentReceipt).FullName);
+    }
+
     // A store that fails at either write of a settlement must not strand the run: its outcome is
     // unknown again, at once or after the next resume, and the settlement can be sent again.
     [Theory]

@@ -73,6 +73,11 @@ public static class ErrorCodes
     public const string OutcomeNotUnknown = "AGLC0304-01";
 
     /// <summary>
+    /// A settlement gives an output of another type than the tool returns.
+    /// </summary>
+    public const string SettlementOutputMismatch = "AGLC0304-02";
+
+    /// <summary>
     /// The policy of a tool or the budget of a model call cannot be applied: a retry budget is out
     /// of range, or a tool that is not safe to retry has a budget of more than one attempt.
     /// </summary>

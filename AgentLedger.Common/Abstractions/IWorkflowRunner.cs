@@ -89,11 +89,14 @@ public interface IWorkflowRunner
     /// - <see cref="OutcomeSettlement{TOutput}.DidNotTakeEffect"/> fails the step, so the resumed
     ///   workflow gets <see cref="Exceptions.StepFailedException"/> and decides what follows.
     /// - The run goes on with the next resume, as after a decision.
+    /// - <typeparamref name="TOutput"/> must be the output type of the tool, so the workflow reads
+    ///   the output back as the tool would have returned it.
     /// </remarks>
     /// <exception cref="Exceptions.AgentLedgerException">
     /// <c>AGLC0301-01</c> when the run does not exist; <c>AGLC0304-01</c> when the run or the step
-    /// named <paramref name="stepName"/> has no unknown outcome; <c>AGLC0302-01</c> when another
-    /// caller holds the run.
+    /// named <paramref name="stepName"/> has no unknown outcome; <c>AGLC0304-02</c> when the output
+    /// of a <see cref="OutcomeSettlement{TOutput}.TookEffect"/> is not of the output type of the
+    /// tool; <c>AGLC0302-01</c> when another caller holds the run.
     /// </exception>
     /// <returns>The run as it is after the settlement.</returns>
     Task<WorkflowRun> SettleOutcomeAsync<TOutput>(Guid runId, string stepName, OutcomeSettlement<TOutput> settlement, CancellationToken cancellationToken = default);

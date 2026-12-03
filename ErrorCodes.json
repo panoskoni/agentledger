@@ -57,6 +57,11 @@
       "description": "A settlement arrived for a step whose outcome is not unknown. Only a step with the status OutcomeUnknown, of a run with the same status, can be settled."
     },
     {
+      "code": "AGLC0304-02",
+      "name": "SettlementOutputMismatch",
+      "description": "A settlement that the call took effect gives an output of another type than the tool returns, so the workflow could not read it back or would read default values. Nothing is recorded, and the outcome can be settled again with the output type of the tool."
+    },
+    {
       "code": "AGLC0401-01",
       "name": "ToolPolicyInvalid",
       "description": "The policy of a tool or the budget of a model call cannot be applied: a retry budget has fewer than one attempt, a negative delay or a timeout outside 10 ms to 1 day, or a tool that is not safe to retry has a budget of more than one attempt."

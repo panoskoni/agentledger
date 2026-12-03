@@ -117,6 +117,10 @@ namespace AgentLedger.EntityFrameworkCore.Migrations
                         .HasColumnType("text")
                         .HasColumnName("name");
 
+                    b.Property<string>("OutputType")
+                        .HasColumnType("text")
+                        .HasColumnName("output_type");
+
                     b.Property<string>("Request")
                         .HasColumnType("text")
                         .HasColumnName("request");

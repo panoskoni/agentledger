@@ -28,4 +28,6 @@ internal sealed class StepEntity
     public DateTimeOffset? WaitUntil { get; set; }
 
     public string? Request { get; set; }
+
+    public string? OutputType { get; set; }
 }

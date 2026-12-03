@@ -56,7 +56,7 @@ public sealed class PostgreSqlJournalStoreTests(PostgreSqlFixture fixture) : IAs
         // Arrange
         var sut = await CreateStoreAsync();
         await sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
-        var first = CreateStep(0, "look-up-order");
+        var first = CreateStep(0, "look-up-order") with { OutputType = typeof(int).FullName };
         var second = CreateStep(1, "approve-refund") with { Status = StepStatus.Waiting, ResultJson = null, CompletedAt = null, WaitUntil = s_now.AddDays(1), Request = "Refund 25 EUR." };
 
         // Act

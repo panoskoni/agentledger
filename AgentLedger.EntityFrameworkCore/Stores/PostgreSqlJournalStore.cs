@@ -128,6 +128,7 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
         open.CompletedAt = step.CompletedAt;
         open.WaitUntil = step.WaitUntil;
         open.Request = step.Request;
+        open.OutputType = step.OutputType;
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
@@ -297,7 +298,8 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
             StartedAt = step.StartedAt,
             CompletedAt = step.CompletedAt,
             WaitUntil = step.WaitUntil,
-            Request = step.Request
+            Request = step.Request,
+            OutputType = step.OutputType
         };
     }
 
@@ -314,7 +316,8 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
             StartedAt = entity.StartedAt,
             CompletedAt = entity.CompletedAt,
             WaitUntil = entity.WaitUntil,
-            Request = entity.Request
+            Request = entity.Request,
+            OutputType = entity.OutputType
         };
     }
 

@@ -59,4 +59,10 @@ public sealed record StepRecord
     /// the journal shows what was approved next to the decision in <see cref="ResultJson"/>.
     /// </summary>
     public string? Request { get; init; }
+
+    /// <summary>
+    /// The full name of the output type, for a call of a tool that is not safe to retry, so a
+    /// settlement of its outcome can be checked against the type the workflow reads back.
+    /// </summary>
+    public string? OutputType { get; init; }
 }

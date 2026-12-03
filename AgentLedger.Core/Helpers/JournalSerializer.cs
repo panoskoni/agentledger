@@ -13,6 +13,15 @@ internal static class JournalSerializer
     // like the C# types it came from.
     private static readonly JsonSerializerOptions s_options = new(JsonSerializerDefaults.General);
 
+    /// <summary>
+    /// The name the journal records for the type of a value, so a later write can be checked
+    /// against it.
+    /// </summary>
+    public static string TypeName<T>()
+    {
+        return typeof(T).FullName ?? typeof(T).Name;
+    }
+
     /// <param name="value">The value to store.</param>
     /// <param name="options">The options of a value that needs its own, such as a model response; <c>null</c> for the journal defaults.</param>
     public static string Serialize<T>(T value, JsonSerializerOptions? options = null)
