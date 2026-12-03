@@ -27,10 +27,10 @@ services:
   dashboard:
     image: mcr.microsoft.com/aspire/dashboard:17.0.0
     environment:
-      # No login, because the dashboard serves only this machine.
+      # No login, because the port is bound to the loopback interface, so only this machine reaches it.
       ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
     ports:
-      - "18888:18888"
+      - "127.0.0.1:18888:18888"
 
   fake-payments:
     build:
@@ -41,7 +41,7 @@ services:
       FakePayments__OnTimeOrders__0: order-1002
       OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
 
   refund-agent:
     build:
@@ -59,7 +59,7 @@ services:
       Demo__CrashAfterPaymentOfOrder: order-1002
       OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     # Not restarted on its own: the crash demo starts it again by hand, so the restart is visible.
     restart: "no"
 

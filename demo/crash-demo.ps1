@@ -17,8 +17,8 @@ The services keep running afterwards, so the run and its traces can be looked at
 #>
 [CmdletBinding()]
 param(
-    [string] $AgentUrl = "http://localhost:8080",
-    [string] $PaymentsUrl = "http://localhost:8081",
+    [string] $AgentUrl = "http://127.0.0.1:8080",
+    [string] $PaymentsUrl = "http://127.0.0.1:8081",
 
     # The lease of the crashed host must expire (30 seconds) and the resumer must look again
     # (every 10 seconds); 3 minutes leaves room for a slow machine.
