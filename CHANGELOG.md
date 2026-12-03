@@ -1,6 +1,18 @@
 # Changelog
 
 ## vNext
+- Adds a portal where users sign in and follow their refund workflows, and secures the refund agent's API. ([#17](https://github.com/panoskoni/agentledger/issues/17))
+  - `AgentLedger.Samples.Portal` serves a React app behind a backend for frontend on Duende BFF 4.3. Users sign in at Duende's public demo IdentityServer with authorization code and PKCE; the tokens stay in a server-side session, kept in PostgreSQL by the compose file, and every call of the app carries `X-CSRF: 1`.
+  - The portal forwards `/api/refunds` with the user's access token, and `/api/summary` with a client credentials token of its own client, so the landing page shows the counts before sign-in.
+  - The refund agent accepts only access tokens of the demo IdentityServer for the audience `api` with the scope `api`; `/health` stays open. Breaking for callers of the sample: every `/refunds` call needs a token, and `decidedBy` and `settledBy` are gone from the request bodies, because the decider and the settler come from the token.
+  - The agent records who filed each refund in the table `refunds.requests`, lists a caller's own refunds (`GET /refunds`), answers a refund of somebody else with 404, and adds `GET /refunds/approvals`, `GET /refunds/summary` and `GET /refunds/me`.
+  - `Refunds:Approvers` names who may approve and settle; the compose file names bob. An approver may not decide or settle their own refund, and a run without an ownership record cannot be decided or settled.
+  - A refund text holds at most 2,000 characters, and a comment, a reason or a charge id at most 500. A payment API that does not answer during a settlement gives a 502.
+  - The portal sends a Content Security Policy that forbids framing, `nosniff` and `Referrer-Policy: no-referrer`, and a sign-in that fails or is cancelled at the provider returns to the landing page.
+  - The app offers sign-in and a retry when the session cannot be checked, stops polling a run whose reads fail, keeps what the user typed when the session ends during a submit, and its status colours reach WCAG AA contrast.
+  - The crash demo signs in with the client credentials of the demo client, so it, and its CI job, need the demo IdentityServer.
+  - CI checks the React app with `npm run check`: type check, Vitest, ESLint, Prettier and a production build.
+  - `docs/WALKTHROUGH.md` follows alice and bob through the portal.
 - Tightens the release checks after 0.1.0. ([#5](https://github.com/panoskoni/agentledger/issues/5))
   - A release stops when the changelog section of its version is missing or holds no text, so an empty `## vNext` renamed on a release branch no longer publishes a release without notes.
   - Packing compares the public API of each package with the same package of 0.1.0, which CI and the release download from its GitHub release; a deliberate break goes into a `CompatibilitySuppressions.xml` of its project.

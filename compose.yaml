@@ -1,10 +1,12 @@
-# The refund agent sample with everything it needs, for the crash demo of the README:
+# The refund agent sample with everything it needs, for the portal and the crash demo of the README:
 #   docker compose up --detach --build --wait
 #
-# - refund-agent: the sample host, on http://localhost:8080.
+# - portal: the React app and its backend for frontend, on http://localhost:8082.
+# - refund-agent: the sample host, on http://localhost:8080; it accepts only tokens of Duende's
+#   demo IdentityServer.
 # - fake-payments: the payment API it pays refunds with, on http://localhost:8081.
-# - postgres: the journal of the runs.
-# - dashboard: the traces, metrics and logs of both services, on http://localhost:18888.
+# - postgres: the journal of the runs, the owners of the refunds and the sessions of the portal.
+# - dashboard: the traces, metrics and logs of the agent and the payment API, on http://localhost:18888.
 name: agentledger
 
 services:
@@ -57,11 +59,29 @@ services:
       Payments__BaseUrl: http://fake-payments:8080
       # The refund of order-1002 crashes the host right after the payment; see the crash demo.
       Demo__CrashAfterPaymentOfOrder: order-1002
+      # bob of the Duende demo IdentityServer (subject 2) approves the refunds above 100 EUR.
+      Refunds__Approvers__0: "2"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
     ports:
       - "127.0.0.1:8080:8080"
     # Not restarted on its own: the crash demo starts it again by hand, so the restart is visible.
     restart: "no"
+
+  portal:
+    build:
+      context: .
+      dockerfile: AgentLedger.Samples.Portal/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      refund-agent:
+        condition: service_started
+    environment:
+      ConnectionStrings__Portal: Host=postgres;Database=agentledger;Username=agentledger;Password=agentledger-demo
+      Portal__RefundAgentUrl: http://refund-agent:8080
+    ports:
+      # The demo IdentityServer sends the browser back to http://localhost:8082/signin-oidc.
+      - "127.0.0.1:8082:8080"
 
 volumes:
   postgres-data:

@@ -7,12 +7,13 @@ namespace AgentLedger.Samples.RefundAgent;
 
 /// <summary>
 /// Wires the sample host: AgentLedger with its store and resumer, the refund workflow with its
-/// model and tools, telemetry, then the endpoint handlers.
+/// model and tools, the owners of the refunds, authentication, telemetry, then the endpoint
+/// handlers.
 /// </summary>
 /// <remarks>
-/// With a connection string named <c>AgentLedger</c> the journal lives in PostgreSQL and the host
-/// applies the migrations at startup; without one it lives in memory, so <c>dotnet run</c> needs no
-/// database.
+/// With a connection string named <c>AgentLedger</c> the journal and the owners of the refunds live
+/// in PostgreSQL and the host applies the migrations at startup; without one they live in memory,
+/// so <c>dotnet run</c> needs no database.
 /// </remarks>
 internal class Startup(IConfiguration configuration)
 {
@@ -29,6 +30,8 @@ internal class Startup(IConfiguration configuration)
         services.AddAgentLedgerResumer();
         services.AddRefundWorkflow(configuration);
         services.AddAgentLedgerWorkflow<RefundWorkflow>();
+        services.AddRefundRequestStore(_connectionString);
+        services.AddSampleAuthentication(configuration);
         services.AddSampleTelemetry(configuration);
         services.AddEndpointHandlers();
     }
@@ -38,8 +41,11 @@ internal class Startup(IConfiguration configuration)
         if (!string.IsNullOrWhiteSpace(_connectionString))
         {
             await app.Services.MigrateAgentLedgerDatabaseAsync();
+            await app.Services.MigrateRefundsDatabaseAsync();
         }
 
+        app.UseAuthentication();
+        app.UseAuthorization();
         app.MapEndpointHandlers();
     }
 }

@@ -5,7 +5,9 @@
   <Project Path="AgentLedger.Hosting/AgentLedger.Hosting.csproj" />
   <Project Path="AgentLedger.Samples.FakePayments/AgentLedger.Samples.FakePayments.csproj" />
   <Project Path="AgentLedger.Samples.RefundAgent/AgentLedger.Samples.RefundAgent.csproj" />
+  <Project Path="AgentLedger.Samples.Portal/AgentLedger.Samples.Portal.csproj" />
   <Project Path="AgentLedger.CommonTests/AgentLedger.CommonTests.csproj" />
   <Project Path="AgentLedger.Core.Tests/AgentLedger.Core.Tests.csproj" />
   <Project Path="AgentLedger.Core.IntegrationTests/AgentLedger.Core.IntegrationTests.csproj" />
+  <Project Path="AgentLedger.Samples.RefundAgent.Tests/AgentLedger.Samples.RefundAgent.Tests.csproj" />
 </Solution>
