@@ -1050,6 +1050,30 @@ public class WorkflowRunnerTests
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().OutputType.ShouldBe(typeof(PaymentReceipt).FullName);
     }
 
+    // A run can wait for its settlement across a deployment, so the recorded output type must not
+    // name assembly versions, which the arguments of a generic type would carry; the same type must
+    // still be accepted.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenAGenericOutputType_ShouldRecordItWithoutVersionsAndAcceptIt()
+    {
+        // Arrange
+        var receipts = new List<PaymentReceipt> { new("payment-1", "order-1", 25.00m, "key-1") };
+        var tool = new DelegateTool<PaymentRequest, List<PaymentReceipt>>("charge-cards", ToolPolicy.NeverRetried, (_, _, _) => throw new TimeoutException("The payment API did not answer in time."));
+        var workflow = new DelegateWorkflow<PaymentRequest, List<PaymentReceipt>>("paying-many", (context, input, token) => context.CallToolAsync(tool, input, token));
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.StartAsync(workflow, new PaymentRequest("order-1", 25.00m), TestToken);
+
+        // Act
+        await sut.SettleOutcomeAsync(runId, "charge-cards", new OutcomeSettlement<List<PaymentReceipt>>.TookEffect { SettledBy = "alice@example.com", Output = receipts }, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().OutputType.ShouldBe($"System.Collections.Generic.List`1[{typeof(PaymentReceipt).FullName}]");
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize(receipts));
+    }
+
     // A store that fails at either write of a settlement must not strand the run: its outcome is
     // unknown again, at once or after the next resume, and the settlement can be sent again.
     [Theory]

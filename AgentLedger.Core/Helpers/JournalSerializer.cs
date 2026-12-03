@@ -17,9 +17,14 @@ internal static class JournalSerializer
     /// The name the journal records for the type of a value, so a later write can be checked
     /// against it.
     /// </summary>
+    /// <remarks>
+    /// The namespace and name, with the same for each type argument, but no assembly versions: a
+    /// run can outlive a deployment, and the full name of a generic type would name the versions
+    /// of the assemblies of its arguments, for example <c>List`1[[Shop.Charge, Shop, Version=1.2.0.0, ...]]</c>.
+    /// </remarks>
     public static string TypeName<T>()
     {
-        return typeof(T).FullName ?? typeof(T).Name;
+        return typeof(T).ToString();
     }
 
     /// <param name="value">The value to store.</param>
