@@ -1,5 +1,7 @@
 # Changelog
 
+## vNext
+
 ## 0.1.0
 - Adds tracing and metrics, the refund agent sample with a crash demo, and the packages of release 0.1.0. ([#5](https://github.com/panoskoni/agentledger/issues/5))
   - Runs and steps emit spans and metrics through `System.Diagnostics`, under the names in `AgentLedgerDiagnostics`; the library references no OpenTelemetry package.
