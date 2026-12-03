@@ -31,8 +31,9 @@
   </PropertyGroup>
 
   <!-- Test projects may use Guid.NewGuid() and the system clock freely; everything else goes
-       through Guid.CreateVersion7() and TimeProvider. -->
-  <ItemGroup Condition="!$(MSBuildProjectName.Contains('Test'))">
+       through Guid.CreateVersion7() and TimeProvider. EndsWith, not Contains, so a shipped
+       project such as a test-support package keeps the rule. -->
+  <ItemGroup Condition="!$(MSBuildProjectName.EndsWith('Tests'))">
     <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
     <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
   </ItemGroup>
