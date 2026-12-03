@@ -364,7 +364,7 @@ internal sealed class WorkflowContext(
                 // The host stopped in the middle of the call on an earlier attempt, or the store
                 // failed to record its outcome; either way the call may have taken effect.
                 var interrupted = new RecordedError(typeof(OperationCanceledException).FullName!, "The call was interrupted before its outcome was recorded.");
-                return await SettleUnknownOutcomeAsync(slot, tool, input, call, started.StartedAt, interrupted, callException: null, cancellationToken);
+                return await SettleUnknownOutcomeAsync(slot, tool, input, call, started.StartedAt, interrupted, callException: null);
             case { } recorded:
                 return Replay<TOutput>(recorded);
         }
@@ -404,7 +404,7 @@ internal sealed class WorkflowContext(
         catch (Exception exception)
         {
             // A timeout or any other error does not tell whether the call took effect.
-            return await SettleUnknownOutcomeAsync(slot, tool, input, call, startedAt, RecordedError.From(exception), exception, cancellationToken);
+            return await SettleUnknownOutcomeAsync(slot, tool, input, call, startedAt, RecordedError.From(exception), exception);
         }
 
         return await CompleteWithOutputAsync(slot, output, startedAt);
@@ -419,8 +419,7 @@ internal sealed class WorkflowContext(
         ToolCall call,
         DateTimeOffset startedAt,
         RecordedError callError,
-        Exception? callException,
-        CancellationToken cancellationToken)
+        Exception? callException)
     {
         if (tool.Policy.Safety is not ToolSafety.Checkable || tool is not ICheckableTool<TInput, TOutput> checkableTool)
         {
@@ -429,14 +428,15 @@ internal sealed class WorkflowContext(
 
         runCancellationToken.ThrowIfCancellationRequested();
 
-        using var stepCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellationToken, cancellationToken);
         ToolCheck<TOutput>? check;
 
         try
         {
-            // A check is a read, so every failure of it is retried within the check budget.
+            // A check is a read, so every failure of it is retried within the check budget. It runs
+            // on the token of the run only: the token of the step may have ended the call, but a call
+            // that may have taken effect must be settled while the host still runs.
             var pipeline = RetryPipelines.Create(tool.Policy.CheckBudget, timeProvider, _ => true, logger, $"the check of step '{slot.Name}' of run {RunId}");
-            check = await pipeline.ExecuteAsync(async token => await checkableTool.CheckAsync(input, call, token), stepCancellation.Token);
+            check = await pipeline.ExecuteAsync(async token => await checkableTool.CheckAsync(input, call, token), runCancellationToken);
         }
         catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
         {

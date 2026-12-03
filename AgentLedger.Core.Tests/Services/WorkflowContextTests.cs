@@ -447,6 +447,30 @@ public class WorkflowContextTests
         tool.Checks.ShouldBeEmpty();
     }
 
+    // A workflow that gives up waiting cancels the token of the step; the call may have taken
+    // effect all the same, so the check must still run instead of leaving it to a person.
+    [Fact]
+    public async Task CallToolAsync_WhenTheStepTokenEndsTheCall_ShouldStillRunTheCheck()
+    {
+        // Arrange
+        using var stepCancellation = new CancellationTokenSource();
+        var tool = new FakePaymentTool(ToolPolicy.Checkable) { Failure = PaymentFailure.Hang };
+        var workflow = new DelegateWorkflow<PaymentRequest, PaymentReceipt>("impatient", (context, input, _) =>
+            context.CallToolAsync(tool, input, stepCancellation.Token));
+        _catalog.Add(workflow);
+        var start = _sut.StartAsync(workflow, s_payment, TestToken);
+        await tool.Called;
+
+        // Act
+        await stepCancellation.CancelAsync();
+        var runId = await start;
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Failed);
+        tool.Checks.ShouldHaveSingleItem();
+        tool.Charges.ShouldBeEmpty();
+    }
+
     // A workflow that swallows an unknown outcome would report a run as completed although nobody
     // knows whether the card was charged; the run must still end with the unknown outcome.
     [Fact]
