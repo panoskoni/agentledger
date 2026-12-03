@@ -48,6 +48,17 @@ public sealed class SpanRecorder : IDisposable
         return [.. _stopped.Where(activity => activity.TraceId == traceId && activity.Source.Name == AgentLedgerDiagnostics.ActivitySourceName)];
     }
 
+    /// <summary>
+    /// The spans of AgentLedger that ended for one run, in any trace; for a run that a resumer
+    /// executes outside the trace of the test.
+    /// </summary>
+    public IReadOnlyList<Activity> SpansOfRun(Guid runId)
+    {
+        var tag = runId.ToString();
+
+        return [.. _stopped.Where(activity => Equals(activity.GetTagItem("agentledger.run.id"), tag))];
+    }
+
     public void Dispose()
     {
         _listener.Dispose();
