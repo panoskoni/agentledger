@@ -291,10 +291,11 @@ By hand, the same steps are:
    Invoke-RestMethod "http://localhost:8081/charges?idempotencyKey=$($run.runId):pay-refund"
    ```
 
-3. Start the agent again. Once the lease of the crashed host expires, after at most 30 seconds, its resumer takes the run over: the payment step has a started record but no outcome, so the agent checks the payment API, finds the charge and completes the run with it:
+3. Start the agent again. Once the lease of the crashed host expires, after at most 30 seconds, its resumer takes the run over within its next look, so within about 40 seconds: the payment step has a started record but no outcome, so the agent checks the payment API, finds the charge and completes the run with it. Wait until the run leaves `Running`:
 
    ```powershell
    docker compose start refund-agent
+   do { Start-Sleep -Seconds 2; try { $status = (Invoke-RestMethod http://localhost:8080/refunds/$($run.runId)).status } catch { $status = $null } } while ($null -eq $status -or $status -eq 'Running')
    Invoke-RestMethod http://localhost:8080/refunds/$($run.runId)
    Invoke-RestMethod "http://localhost:8081/charges?idempotencyKey=$($run.runId):pay-refund"
    ```

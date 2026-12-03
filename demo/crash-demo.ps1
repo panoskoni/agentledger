@@ -80,7 +80,7 @@ try {
     Write-Host "Asked for a refund of order-1002; run $runId."
 
     Wait-Until "the refund agent to crash after the payment" { -not (Test-AgentRunning) }
-    $charges = @(Invoke-RestMethod "$PaymentsUrl/charges?idempotencyKey=$idempotencyKey")
+    $charges = @((Invoke-RestMethod "$PaymentsUrl/charges?idempotencyKey=$idempotencyKey"))
     Write-Host "The refund agent crashed after the payment; the payment API holds $($charges.Count) charge for the run."
 
     Write-Host "Starting the refund agent again..."
@@ -93,7 +93,7 @@ try {
     # its status, instead of after the timeout.
     Wait-Until "run $runId to finish" { (Invoke-RestMethod "$AgentUrl/refunds/$runId").status -ne "Running" }
     $run = Invoke-RestMethod "$AgentUrl/refunds/$runId"
-    $charges = @(Invoke-RestMethod "$PaymentsUrl/charges?idempotencyKey=$idempotencyKey")
+    $charges = @((Invoke-RestMethod "$PaymentsUrl/charges?idempotencyKey=$idempotencyKey"))
 
     if ($run.status -ne "Completed" -or $run.result.outcome -ne "Refunded" -or $charges.Count -ne 1) {
         throw "The run ended as $($run.status) ($($run.error)) with $($charges.Count) charges; expected one refund paid once."
