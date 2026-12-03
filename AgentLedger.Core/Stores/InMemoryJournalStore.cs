@@ -110,12 +110,12 @@ public sealed class InMemoryJournalStore : IJournalStore
 
             if (step.Sequence < 0
                 || step.Sequence >= steps.Count
-                || steps[step.Sequence] is not { Status: StepStatus.Started } started
-                || !string.Equals(started.Name, step.Name, StringComparison.Ordinal))
+                || steps[step.Sequence] is not { Status: StepStatus.Started or StepStatus.Waiting } open
+                || !string.Equals(open.Name, step.Name, StringComparison.Ordinal))
             {
                 throw new AgentLedgerException(
                     ErrorCodes.StepNotStarted,
-                    $"Run {step.RunId} has no started step '{step.Name}' at position {step.Sequence}; another writer recorded its outcome first.");
+                    $"Run {step.RunId} has no started or waiting step '{step.Name}' at position {step.Sequence}; another writer recorded its outcome first.");
             }
 
             steps[step.Sequence] = step;
@@ -147,7 +147,7 @@ public sealed class InMemoryJournalStore : IJournalStore
             IReadOnlyList<RunLease> leases =
             [
                 .. _runs.Values
-                    .Where(entry => entry.Run.Status is RunStatus.Running && !entry.HasLiveLease(now))
+                    .Where(entry => entry.NeedsWork(now) && !entry.HasLiveLease(now))
                     .OrderBy(entry => entry.Run.UpdatedAt)
                     .Take(maxCount)
                     .Select(entry => entry.Claim(owner, now + duration))
@@ -228,6 +228,12 @@ public sealed class InMemoryJournalStore : IJournalStore
         public bool HasLiveLease(DateTimeOffset now)
         {
             return LeaseOwner is not null && LeaseExpiresAt > now;
+        }
+
+        // A running run goes on, and a waiting run whose deadline passed has to be ended.
+        public bool NeedsWork(DateTimeOffset now)
+        {
+            return Run.Status is RunStatus.Running || (Run.Status is RunStatus.Waiting && Run.WaitUntil <= now);
         }
 
         public bool IsHeldBy(RunLease lease)

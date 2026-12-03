@@ -58,4 +58,24 @@ public interface IWorkflowRunner
     /// Returns a run, or <c>null</c> when no run has the id.
     /// </summary>
     Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Records the decision of a person about an approval a run waits for, and sets the run running
+    /// again.
+    /// </summary>
+    /// <remarks>
+    /// - The run goes on with the next resume: a resumer picks it up, or a call of
+    ///   <see cref="ResumeAsync"/> continues it.
+    /// - Who may decide is the host's to check before the call; the decision records who did.
+    /// - A decision after the deadline is not recorded: the run ends with the status <c>Expired</c>,
+    ///   and <c>AGLC0303-03</c> is thrown.
+    /// </remarks>
+    /// <exception cref="Exceptions.AgentLedgerException">
+    /// <c>AGLC0301-01</c> when the run does not exist; <c>AGLC0303-01</c> when it does not wait;
+    /// <c>AGLC0303-02</c> when no step waits under <paramref name="stepName"/>;
+    /// <c>AGLC0303-03</c> when the approval expired; <c>AGLC0302-01</c> when another caller holds
+    /// the run.
+    /// </exception>
+    /// <returns>The run as it is after the decision.</returns>
+    Task<WorkflowRun> DecideAsync(Guid runId, string stepName, ApprovalDecision decision, CancellationToken cancellationToken = default);
 }

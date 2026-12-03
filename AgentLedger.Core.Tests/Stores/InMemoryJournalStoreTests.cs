@@ -71,6 +71,23 @@ public class InMemoryJournalStoreTests
 
     #region ClaimRunsAsync
 
+    // A waiting run needs a host only once its deadline passed, to end it as expired; before that,
+    // a resumer has nothing to do with it.
+    [Fact]
+    public async Task ClaimRunsAsync_GivenAWaitingRun_ShouldClaimItOnlyAfterItsDeadline()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun() with { Status = RunStatus.Waiting, WaitUntil = s_startedAt.AddHours(1) }, cancellationToken: TestToken);
+
+        // Act
+        var beforeTheDeadline = await _sut.ClaimRunsAsync("host-a", s_startedAt.AddMinutes(59), s_leaseDuration, maxCount: 10, TestToken);
+        var afterTheDeadline = await _sut.ClaimRunsAsync("host-a", s_startedAt.AddHours(1), s_leaseDuration, maxCount: 10, TestToken);
+
+        // Assert
+        beforeTheDeadline.ShouldBeEmpty();
+        afterTheDeadline.ShouldHaveSingleItem().RunId.ShouldBe(s_runId);
+    }
+
     // A resumer must get the running runs nobody holds, oldest first and no more than it asked for;
     // a run under a live lease or a finished run is none of its business.
     [Fact]

@@ -84,7 +84,7 @@
     {
       "code": "AGLS0101-03",
       "name": "StepNotStarted",
-      "description": "The outcome of a step was to replace its started record, but the position holds no started step with that name; another writer recorded the outcome first."
+      "description": "The outcome of a step was to replace its started or waiting record, but the position holds no such step with that name; another writer recorded the outcome or the decision first."
     },
     {
       "code": "AGLS0102-01",

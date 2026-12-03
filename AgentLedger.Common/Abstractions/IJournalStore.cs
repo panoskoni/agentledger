@@ -6,8 +6,8 @@ namespace AgentLedger.Common.Abstractions;
 /// Stores runs, their steps and the leases on them.
 /// </summary>
 /// <remarks>
-/// - A step changes at most once after it is appended: a started step gets its outcome. Apart from
-///   that, only the run changes state.
+/// - A step changes at most once after it is appended: a started step gets its outcome, and a
+///   waiting step its decision or its expiry. Apart from that, only the run changes state.
 /// - Every write to a run carries the fencing token of the lease it is made under, and fails with
 ///   <c>AGLS0301-01</c> when the run was claimed again since; a run that was never claimed has the
 ///   token 0.
@@ -59,16 +59,19 @@ public interface IJournalStore
     Task AppendStepAsync(StepRecord step, long fencingToken, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Replaces a started step with its outcome, at <see cref="StepRecord.Sequence"/>.
+    /// Replaces a started or waiting step with its outcome, at <see cref="StepRecord.Sequence"/>.
     /// </summary>
     /// <remarks>
-    /// A call to a tool that is not safe to retry is appended as <see cref="StepStatus.Started"/>
-    /// before the call, and its outcome replaces that record once the call ends. The checks of the
-    /// fencing token and of a started step with the same name at the position and the write must be
-    /// one atomic operation, so two writers can never both record the outcome of one call.
+    /// - A call to a tool that is not safe to retry is appended as <see cref="StepStatus.Started"/>
+    ///   before the call, and its outcome replaces that record once the call ends.
+    /// - An approval is appended as <see cref="StepStatus.Waiting"/>, and its decision or its expiry
+    ///   replaces that record.
+    /// - The checks of the fencing token and of an open step with the same name at the position and
+    ///   the write must be one atomic operation, so two writers can never both record the outcome
+    ///   of one step.
     /// </remarks>
     /// <exception cref="Exceptions.AgentLedgerException">
-    /// <c>AGLS0101-03</c> when the position holds no started step with the name of
+    /// <c>AGLS0101-03</c> when the position holds no started or waiting step with the name of
     /// <paramref name="step"/>; <c>AGLS0301-01</c> when the fencing token is not the current one;
     /// <c>AGLC0301-01</c> when the run does not exist.
     /// </exception>
@@ -86,8 +89,9 @@ public interface IJournalStore
     Task<RunLease?> TryClaimRunAsync(Guid runId, string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Claims up to <paramref name="maxCount"/> running runs that have no live lease at
-    /// <paramref name="now"/>, oldest first, for a resumer.
+    /// Claims up to <paramref name="maxCount"/> runs that need a host and have no live lease at
+    /// <paramref name="now"/>, oldest first, for a resumer: running runs, and waiting runs whose
+    /// deadline passed, which the resumer ends as expired.
     /// </summary>
     /// <remarks>
     /// Two resumers that claim at the same time must never get the same run; the PostgreSQL store

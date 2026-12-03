@@ -48,4 +48,9 @@ public sealed record StepRecord
     /// The time the step completed, failed or got its outcome.
     /// </summary>
     public DateTimeOffset? CompletedAt { get; init; }
+
+    /// <summary>
+    /// The deadline of an approval, for a step that waits or waited for one.
+    /// </summary>
+    public DateTimeOffset? WaitUntil { get; init; }
 }

@@ -131,4 +131,25 @@ public interface IWorkflowContext
         ChatOptions? options = null,
         RetryBudget? budget = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Waits for a person to approve or reject a step, or returns the recorded decision when the
+    /// run already has it.
+    /// </summary>
+    /// <remarks>
+    /// - On the first attempt, the step is stored with the request and a deadline, and the run
+    ///   stops with the status <c>Waiting</c> through <see cref="Exceptions.WorkflowSuspendedException"/>;
+    ///   it holds no lease and no thread while it waits.
+    /// - <c>IWorkflowRunner.DecideAsync</c> records the decision and sets the run running again;
+    ///   the resumed workflow gets the decision from this step and goes on.
+    /// - When the deadline passes without a decision, the run ends with the status <c>Expired</c>,
+    ///   and the workflow does not go on. The deadline is recorded on the first attempt, so it does
+    ///   not move on a resume.
+    /// </remarks>
+    /// <param name="name">The step name; it must not contain <c>#</c> or start with <c>agentledger:</c>.</param>
+    /// <param name="request">What the person is asked to approve, as the person reads it; stored with the step.</param>
+    /// <param name="expiresAfter">How long the person has; there is no default, because it depends on the decision.</param>
+    /// <param name="cancellationToken">Stops the step, in addition to the token of the run.</param>
+    /// <returns>The decision of the person.</returns>
+    Task<ApprovalDecision> WaitForApprovalAsync(string name, string request, TimeSpan expiresAfter, CancellationToken cancellationToken = default);
 }

@@ -48,4 +48,10 @@ public sealed record WorkflowRun
     /// The time the run last changed state.
     /// </summary>
     public required DateTimeOffset UpdatedAt { get; init; }
+
+    /// <summary>
+    /// The deadline of the approval the run waits for, while its status is
+    /// <see cref="RunStatus.Waiting"/>.
+    /// </summary>
+    public DateTimeOffset? WaitUntil { get; init; }
 }

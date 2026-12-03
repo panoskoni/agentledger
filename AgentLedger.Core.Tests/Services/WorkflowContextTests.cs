@@ -256,6 +256,67 @@ public class WorkflowContextTests
 
     #endregion
 
+    #region WaitForApprovalAsync
+
+    // A workflow that swallows the suspension would go on without a decision and pay a refund
+    // nobody approved; the run must still wait, and the next step must not run.
+    [Fact]
+    public async Task WaitForApprovalAsync_WhenTheWorkflowCatchesTheSuspension_ShouldStillLeaveTheRunWaiting()
+    {
+        // Arrange
+        var refundsPaid = 0;
+        var workflow = new DelegateWorkflow<int, int>("impatient-refund", async (context, _, token) =>
+        {
+            try
+            {
+                await context.WaitForApprovalAsync("approve-refund", "Refund 25 EUR for order-1.", TimeSpan.FromHours(1), token);
+            }
+            catch (WorkflowSuspendedException)
+            {
+                // Carries on as if the refund had been approved.
+            }
+
+            await context.StepAsync("pay-refund", _ =>
+            {
+                refundsPaid++;
+                return Task.CompletedTask;
+            }, token);
+
+            return refundsPaid;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, 1, TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Waiting);
+        refundsPaid.ShouldBe(0);
+    }
+
+    // A deadline of zero or less would expire before anybody could decide.
+    [Fact]
+    public async Task WaitForApprovalAsync_GivenNoTimeToDecide_ShouldFailTheRunWithArgumentOutOfRangeException()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<int, int>("rushed-refund", async (context, _, token) =>
+        {
+            await context.WaitForApprovalAsync("approve-refund", "Refund 25 EUR for order-1.", TimeSpan.Zero, token);
+            return 1;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, 1, TestToken);
+
+        // Assert
+        var run = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldNotBeNull().Type.ShouldBe(typeof(ArgumentOutOfRangeException).FullName);
+    }
+
+    #endregion
+
     #region CallToolAsync
 
     // The case the milestone exists for: the charge went through but its answer was lost. The

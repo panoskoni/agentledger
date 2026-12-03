@@ -183,6 +183,38 @@ internal sealed class WorkflowContext(
         }
     }
 
+    /// <summary>
+    /// The approval this run waits for, if any. Once a step waits, the run waits, whatever the
+    /// workflow does with the exception.
+    /// </summary>
+    public WorkflowSuspendedException? Suspension { get; private set; }
+
+    /// <summary>
+    /// Throws the suspension of this run, so a workflow that caught it and returned still waits.
+    /// </summary>
+    public void ThrowIfSuspended()
+    {
+        if (Suspension is { } suspension)
+        {
+            throw new WorkflowSuspendedException(suspension.StepName, suspension.WaitUntil);
+        }
+    }
+
+    public Task<ApprovalDecision> WaitForApprovalAsync(string name, string request, TimeSpan expiresAfter, CancellationToken cancellationToken = default)
+    {
+        ValidateStepName(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(expiresAfter, TimeSpan.Zero);
+
+        return RunStepAsync(name, slot => slot.Recorded switch
+        {
+            // No decision yet: the run waits on, until the decision or the deadline.
+            { Status: StepStatus.Waiting, WaitUntil: { } waitUntil } => throw Suspend(slot.Name, waitUntil),
+            { } recorded => Task.FromResult(Replay<ApprovalDecision>(recorded)),
+            null => StartWaitingAsync(slot, request, expiresAfter)
+        });
+    }
+
     // A client that invokes functions would run the tool calls of the model inside one step, outside
     // the tool safety rules, and run them again whenever the step runs again. The type is looked up
     // by name, because AgentLedger references only the abstractions of Microsoft.Extensions.AI.
@@ -299,6 +331,7 @@ internal sealed class WorkflowContext(
             // A workflow that caught an unknown outcome must not go on with the next step, as if
             // the call had failed or succeeded; nobody knows which.
             ThrowIfAnOutcomeIsUnknown();
+            ThrowIfSuspended();
 
             var stepName = NextStepName(name);
             var sequence = _nextSequence++;
@@ -560,6 +593,36 @@ internal sealed class WorkflowContext(
                 ErrorCodes.UnexpectedStepState,
                 $"Step '{recorded.Name}' of run {RunId} is {recorded.Status} in the journal, but the code calls it as a step that writes no started record.")
         };
+    }
+
+    // The step goes into the journal with the request and the deadline, and the run stops until a
+    // person decides; the deadline is recorded now, so it does not move on a resume.
+    private async Task<ApprovalDecision> StartWaitingAsync(StepSlot slot, string request, TimeSpan expiresAfter)
+    {
+        runCancellationToken.ThrowIfCancellationRequested();
+
+        var now = timeProvider.GetUtcNow();
+        var waiting = new StepRecord
+        {
+            RunId = RunId,
+            Sequence = slot.Sequence,
+            Name = slot.Name,
+            Status = StepStatus.Waiting,
+            ResultJson = JournalSerializer.Serialize(request),
+            StartedAt = now,
+            WaitUntil = now + expiresAfter
+        };
+        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(waiting, fencingToken, CancellationToken.None), $"the approval '{slot.Name}' of run {RunId}");
+
+        throw Suspend(slot.Name, now + expiresAfter);
+    }
+
+    private WorkflowSuspendedException Suspend(string stepName, DateTimeOffset waitUntil)
+    {
+        var suspension = new WorkflowSuspendedException(stepName, waitUntil);
+        Suspension ??= suspension;
+
+        return suspension;
     }
 
     private ToolOutcomeUnknownException RememberUnknownOutcome(ToolOutcomeUnknownException exception)

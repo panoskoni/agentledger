@@ -129,7 +129,9 @@ public class WorkflowRunner : IWorkflowRunner
             var run = await _journal.GetRunAsync(runId, cancellationToken)
                 ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
 
-            if (run.Status is not RunStatus.Running)
+            // A finished run and a run that waits for a decision before its deadline have nothing
+            // to execute; a run whose approval expired is ended under a lease.
+            if (run.Status is not RunStatus.Running && !IsExpired(run))
             {
                 return run;
             }
@@ -150,6 +152,34 @@ public class WorkflowRunner : IWorkflowRunner
     public Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)
     {
         return _journal.GetRunAsync(runId, cancellationToken);
+    }
+
+    public async Task<WorkflowRun> DecideAsync(Guid runId, string stepName, ApprovalDecision decision, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+        ArgumentNullException.ThrowIfNull(decision);
+        ArgumentException.ThrowIfNullOrWhiteSpace(decision.DecidedBy);
+
+        ClaimLocally(runId);
+        try
+        {
+            var run = await _journal.GetRunAsync(runId, cancellationToken)
+                ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
+            EnsureWaiting(run);
+
+            // The decision is written under a lease, so it can never meet a resumer that expires
+            // the run at the same moment.
+            var lease = await _journal.TryClaimRunAsync(runId, Owner, _timeProvider.GetUtcNow(), _options.LeaseDuration, cancellationToken)
+                ?? throw new AgentLedgerException(
+                    ErrorCodes.RunAlreadyActive,
+                    $"Run {runId} is held by another caller or host; the decision can be sent again once it is free.");
+
+            return await RunUnderLeaseAsync(lease, token => RecordDecisionAsync(lease, stepName, decision, token), cancellationToken);
+        }
+        finally
+        {
+            ReleaseLocally(runId);
+        }
     }
 
     /// <summary>
@@ -204,6 +234,82 @@ public class WorkflowRunner : IWorkflowRunner
         };
     }
 
+    private static void EnsureWaiting(WorkflowRun run)
+    {
+        if (run.Status is not RunStatus.Waiting)
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.RunNotWaiting,
+                $"Run {run.RunId} is {run.Status}, so it does not wait for a decision.");
+        }
+    }
+
+    private bool IsExpired(WorkflowRun run)
+    {
+        return run.Status is RunStatus.Waiting && run.WaitUntil <= _timeProvider.GetUtcNow();
+    }
+
+    private async Task<WorkflowRun> RecordDecisionAsync(RunLease lease, string stepName, ApprovalDecision decision, CancellationToken cancellationToken)
+    {
+        // Read again under the lease, because another caller may have decided meanwhile.
+        var run = (await _journal.GetRunAsync(lease.RunId, cancellationToken))!;
+        EnsureWaiting(run);
+
+        var steps = await _journal.GetStepsAsync(run.RunId, cancellationToken);
+        var waiting = steps.FirstOrDefault(step => step.Status is StepStatus.Waiting && string.Equals(step.Name, stepName, StringComparison.Ordinal))
+            ?? throw new AgentLedgerException(
+                ErrorCodes.ApprovalNotWaiting,
+                $"No step of run {run.RunId} waits for an approval under the name '{stepName}'; it may have its decision already.");
+
+        if (IsExpired(run) || waiting.WaitUntil <= _timeProvider.GetUtcNow())
+        {
+            await ExpireAsync(run, lease.FencingToken);
+            throw new AgentLedgerException(
+                ErrorCodes.ApprovalExpired,
+                $"The approval '{stepName}' of run {run.RunId} expired at {waiting.WaitUntil:O}, so the decision was not recorded and the run ended as expired.");
+        }
+
+        var now = _timeProvider.GetUtcNow();
+
+        // Serialized as the base type, so the stored JSON says which decision it is.
+        var decided = waiting with { Status = StepStatus.Completed, ResultJson = JournalSerializer.Serialize<ApprovalDecision>(decision), CompletedAt = now };
+        await JournalWriter.WriteAsync(() => _journal.CompleteStepAsync(decided, lease.FencingToken, CancellationToken.None), $"the decision on step '{stepName}' of run {run.RunId}");
+
+        var running = run with { Status = RunStatus.Running, WaitUntil = null, UpdatedAt = now };
+        await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(running, lease.FencingToken, CancellationToken.None), $"the state of run {run.RunId}");
+        _logger.LogInformation("{DecidedBy} decided {Decision} on step {StepName} of run {RunId}; the run goes on with its next resume.", decision.DecidedBy, decision.GetType().Name, stepName, run.RunId);
+
+        return running;
+    }
+
+    // Ends a run whose approval passed its deadline without a decision. The waiting step is marked
+    // expired first, so a store that fails between the two writes leaves a run that the next
+    // resume expires again.
+    private async Task<WorkflowRun> ExpireAsync(WorkflowRun run, long fencingToken)
+    {
+        var now = _timeProvider.GetUtcNow();
+        var steps = await _journal.GetStepsAsync(run.RunId, CancellationToken.None);
+        var approval = steps.LastOrDefault(step => step.Status is StepStatus.Waiting or StepStatus.Expired);
+
+        if (approval is { Status: StepStatus.Waiting })
+        {
+            var expiredStep = approval with { Status = StepStatus.Expired, CompletedAt = now };
+            await JournalWriter.WriteAsync(() => _journal.CompleteStepAsync(expiredStep, fencingToken, CancellationToken.None), $"the expiry of step '{approval.Name}' of run {run.RunId}");
+        }
+
+        var approvalName = approval?.Name ?? "unknown";
+        var expired = run with
+        {
+            Status = RunStatus.Expired,
+            Error = new RecordedError("AgentLedger.ApprovalExpired", $"The approval '{approvalName}' expired at {run.WaitUntil:O} without a decision."),
+            UpdatedAt = now
+        };
+        await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(expired, fencingToken, CancellationToken.None), $"the expiry of run {run.RunId}");
+        _logger.LogWarning("Run {RunId} of workflow {WorkflowName} expired, because the approval {StepName} got no decision before {WaitUntil}.", run.RunId, run.WorkflowName, approvalName, run.WaitUntil);
+
+        return expired;
+    }
+
     private void ClaimLocally(Guid runId)
     {
         if (!_activeRuns.TryAdd(runId, 0))
@@ -230,6 +336,11 @@ public class WorkflowRunner : IWorkflowRunner
         // first read and the claim.
         var run = await _journal.GetRunAsync(lease.RunId, cancellationToken)
             ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {lease.RunId}.");
+
+        if (IsExpired(run))
+        {
+            return await ExpireAsync(run, lease.FencingToken);
+        }
 
         if (run.Status is not RunStatus.Running)
         {
@@ -364,9 +475,10 @@ public class WorkflowRunner : IWorkflowRunner
         {
             var output = await workflow.RunAsync(context, input, cancellationToken);
             context.ThrowIfAnOutcomeIsUnknown();
+            context.ThrowIfSuspended();
             context.EnsureEveryRecordedStepWasReplayed();
 
-            finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), UpdatedAt = _timeProvider.GetUtcNow() };
+            finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), WaitUntil = null, UpdatedAt = _timeProvider.GetUtcNow() };
         }
         catch (Exception exception) when (cancellationToken.IsCancellationRequested && exception is not AgentLedgerException)
         {
@@ -391,6 +503,14 @@ public class WorkflowRunner : IWorkflowRunner
             finished = run with { Status = RunStatus.OutcomeUnknown, Error = unknownOutcome.Error, UpdatedAt = _timeProvider.GetUtcNow() };
             failure = unknownOutcome;
         }
+        catch (Exception exception) when (exception is not AgentLedgerException && context.Suspension is { } suspension)
+        {
+            // A step waits for a person. The run is stored as waiting until the deadline and gives
+            // up its lease, so it holds no host while the person decides. The context remembers
+            // the suspension, so a workflow that caught the exception still ends here.
+            finished = run with { Status = RunStatus.Waiting, WaitUntil = suspension.WaitUntil, UpdatedAt = _timeProvider.GetUtcNow() };
+            failure = suspension;
+        }
         catch (Exception exception) when (exception is not AgentLedgerException)
         {
             // Only the code of the workflow gets here: a step that failed or the workflow itself.
@@ -413,6 +533,10 @@ public class WorkflowRunner : IWorkflowRunner
         else if (failure is ToolOutcomeUnknownException outcomeUnknown)
         {
             _logger.LogWarning(failure, "Run {RunId} of workflow {WorkflowName} stopped, because the outcome of step {StepName} is unknown; a person has to settle it.", run.RunId, run.WorkflowName, outcomeUnknown.StepName);
+        }
+        else if (failure is WorkflowSuspendedException suspension)
+        {
+            _logger.LogInformation("Run {RunId} of workflow {WorkflowName} waits for a decision on step {StepName} until {WaitUntil}.", run.RunId, run.WorkflowName, suspension.StepName, suspension.WaitUntil);
         }
         else
         {

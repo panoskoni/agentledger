@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
@@ -279,6 +280,24 @@ public class WorkflowRunnerTests
         Should.Throw<ArgumentOutOfRangeException>(() => new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, options));
     }
 
+    // A run that needs a person must be stored as waiting, with its deadline and its request, and
+    // must stop before the refund is paid.
+    [Fact]
+    public async Task StartAsync_GivenAnApprovalStep_ShouldStoreTheRunAsWaitingUntilTheDeadline()
+    {
+        // Act
+        var workflow = await StartRefundAsync();
+
+        // Assert
+        var run = (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Waiting);
+        run.WaitUntil.ShouldBe(s_startTime + RefundApprovalWorkflow.ExpiresAfter);
+        var approval = (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Last();
+        approval.Status.ShouldBe(StepStatus.Waiting);
+        approval.ResultJson.ShouldBe(JsonSerializer.Serialize("Refund 25 EUR for order-1."));
+        _counter.CountOf(1).ShouldBe(0);
+    }
+
     // A run that no host can find again could never be resumed, so it must not even start.
     [Fact]
     public async Task StartAsync_GivenAnUnregisteredWorkflow_ShouldThrowWorkflowNotRegisteredBeforeRunningIt()
@@ -515,6 +534,41 @@ public class WorkflowRunnerTests
         _counter.CountOf(2).ShouldBe(0);
     }
 
+    // Before the deadline a waiting run has nothing to execute: it waits on, and nothing runs again.
+    [Fact]
+    public async Task ResumeAsync_GivenAWaitingRunBeforeItsDeadline_ShouldLeaveItWaiting()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        _timeProvider.Advance(TimeSpan.FromHours(1));
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Waiting);
+        _counter.CountOf(0).ShouldBe(1);
+    }
+
+    // The case of issue #4: an approval without a decision before its deadline ends the run with a
+    // clear status, and the refund is never paid.
+    [Fact]
+    public async Task ResumeAsync_GivenAWaitingRunAfterItsDeadline_ShouldEndItAsExpired()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        _timeProvider.Advance(RefundApprovalWorkflow.ExpiresAfter);
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Expired);
+        run.Error.ShouldNotBeNull().Message.ShouldContain(RefundApprovalWorkflow.ApprovalName);
+        (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Last().Status.ShouldBe(StepStatus.Expired);
+        _counter.CountOf(1).ShouldBe(0);
+    }
+
     // An unknown id is a caller mistake and must say so, instead of looking like an empty run.
     [Fact]
     public async Task ResumeAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
@@ -693,6 +747,94 @@ public class WorkflowRunnerTests
 
     #endregion
 
+    #region DecideAsync
+
+    // An approval lets the run go on from where it waited: the lookup does not run again, and the
+    // refund is paid once.
+    [Fact]
+    public async Task DecideAsync_GivenAnApproval_ShouldLetTheResumedRunPayTheRefund()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+
+        // Act
+        var decided = await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
+        var run = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        decided.Status.ShouldBe(RunStatus.Running);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("refunded, approved by alice@example.com"));
+        _counter.CountOf(0).ShouldBe(1);
+        _counter.CountOf(1).ShouldBe(1);
+    }
+
+    // A rejection goes to the workflow, which decides what follows; this one does not pay.
+    [Fact]
+    public async Task DecideAsync_GivenARejection_ShouldHandItToTheWorkflow()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+
+        // Act
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Rejected { DecidedBy = "bob@example.com", Comment = "Outside the return period." }, TestToken);
+        var run = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("not refunded, rejected by bob@example.com"));
+        _counter.CountOf(1).ShouldBe(0);
+    }
+
+    // A decision that arrives after the deadline must not revive the run; the run ends as expired.
+    [Fact]
+    public async Task DecideAsync_AfterTheDeadline_ShouldThrowApprovalExpiredAndEndTheRun()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        _timeProvider.Advance(RefundApprovalWorkflow.ExpiresAfter);
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.ApprovalExpired);
+        (await sut.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Expired);
+    }
+
+    // A second decision must not overwrite the first one; the run no longer waits after the first.
+    [Fact]
+    public async Task DecideAsync_GivenARunThatNoLongerWaits_ShouldThrowRunNotWaiting()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Rejected { DecidedBy = "bob@example.com" }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunNotWaiting);
+    }
+
+    // A decision for another step must not be taken for the approval that waits.
+    [Fact]
+    public async Task DecideAsync_GivenAnotherStepName_ShouldThrowApprovalNotWaiting()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.DecideAsync(workflow.LastRunId, "approve-discount", new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.ApprovalNotWaiting);
+    }
+
+    #endregion
+
     #region GetRunAsync
 
     // An unknown id must read as "no run", so a caller can tell it apart from a run that failed.
@@ -714,5 +856,15 @@ public class WorkflowRunnerTests
     private WorkflowRunner CreateRunner(IJournalStore? journal = null)
     {
         return new WorkflowRunner(journal ?? _journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, s_runnerOptions);
+    }
+
+    // Starts a refund of 25 EUR that stops at its approval, the way a real run waits for a person.
+    private async Task<RefundApprovalWorkflow> StartRefundAsync()
+    {
+        var workflow = new RefundApprovalWorkflow(_counter);
+        _catalog.Add(workflow);
+        await CreateRunner().StartAsync(workflow, 25m, TestToken);
+
+        return workflow;
     }
 }

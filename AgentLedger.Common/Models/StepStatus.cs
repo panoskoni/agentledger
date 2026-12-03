@@ -29,5 +29,16 @@ public enum StepStatus
     /// The call of a tool that is not safe to retry ended without an answer, and no check could
     /// tell whether it took effect; the error is stored on the step.
     /// </summary>
-    OutcomeUnknown = 3
+    OutcomeUnknown = 3,
+
+    /// <summary>
+    /// The step waits for a person to approve or reject it, until <see cref="StepRecord.WaitUntil"/>;
+    /// the request is stored as its result until the decision replaces it.
+    /// </summary>
+    Waiting = 4,
+
+    /// <summary>
+    /// The deadline of the approval passed without a decision.
+    /// </summary>
+    Expired = 5
 }
