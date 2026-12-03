@@ -67,7 +67,7 @@ public class WorkflowRunner(
 
         // The input and output types of the workflow are known only at run time here, so the typed
         // execution is entered through reflection, once per resume.
-        var workflowInterface = GetWorkflowInterface(workflow.GetType(), run.WorkflowName);
+        var workflowInterface = WorkflowTypes.GetWorkflowInterface(workflow.GetType());
         var resume = s_resumeTypedMethod.MakeGenericMethod(workflowInterface.GetGenericArguments());
         await (Task)resume.Invoke(this, [workflow, run, recordedSteps, cancellationToken])!;
 
@@ -142,15 +142,5 @@ public class WorkflowRunner(
         {
             logger.LogWarning(failure, "Run {RunId} of workflow {WorkflowName} failed.", run.RunId, run.WorkflowName);
         }
-    }
-
-    private static Type GetWorkflowInterface(Type workflowType, string workflowName)
-    {
-        return workflowType
-            .GetInterfaces()
-            .FirstOrDefault(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IWorkflow<,>))
-            ?? throw new AgentLedgerException(
-                ErrorCodes.WorkflowTypeInvalid,
-                $"The workflow registered as '{workflowName}' ({workflowType.Name}) does not implement IWorkflow<TInput, TOutput>.");
     }
 }

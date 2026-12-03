@@ -1,6 +1,7 @@
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
+using AgentLedger.Core.Helpers;
 using AgentLedger.Hosting.Models;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -55,9 +56,7 @@ internal sealed class ServiceProviderWorkflowCatalog : IWorkflowCatalog
 
     private static string GetName(object workflow)
     {
-        var workflowInterface = workflow.GetType()
-            .GetInterfaces()
-            .First(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IWorkflow<,>));
+        var workflowInterface = WorkflowTypes.GetWorkflowInterface(workflow.GetType());
 
         return (string)workflowInterface.GetProperty(nameof(IWorkflow<object, object>.Name))!.GetValue(workflow)!;
     }

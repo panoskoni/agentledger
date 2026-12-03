@@ -183,6 +183,19 @@ public class ServiceCollectionExtensionsTests
         exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowTypeInvalid);
     }
 
+    // A class that implements the interface twice could be resumed through the wrong one, with an
+    // input of another type, so the registration must refuse it.
+    [Fact]
+    public void AddAgentLedgerWorkflow_GivenAClassThatImplementsTwoWorkflows_ShouldThrowWorkflowTypeInvalid()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+
+        // Act & Assert
+        var exception = Should.Throw<AgentLedgerException>(() => services.AddAgentLedgerWorkflow<DoubleWorkflow>());
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowTypeInvalid);
+    }
+
     // Two workflows under one name would make every resume a guess.
     [Fact]
     public void AddAgentLedgerWorkflow_GivenTwoWorkflowsWithOneName_ShouldLetTheCatalogThrowWorkflowNameDuplicated()
@@ -210,6 +223,22 @@ public class ServiceCollectionExtensionsTests
         public string Name => CountingWorkflow.WorkflowName;
 
         public Task<int> RunAsync(IWorkflowContext context, int input, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(input);
+        }
+    }
+
+    // A class that implements the workflow interface for two pairs of input and output types.
+    private sealed class DoubleWorkflow : IWorkflow<int, int>, IWorkflow<string, string>
+    {
+        public string Name => "double";
+
+        public Task<int> RunAsync(IWorkflowContext context, int input, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(input);
+        }
+
+        public Task<string> RunAsync(IWorkflowContext context, string input, CancellationToken cancellationToken = default)
         {
             return Task.FromResult(input);
         }

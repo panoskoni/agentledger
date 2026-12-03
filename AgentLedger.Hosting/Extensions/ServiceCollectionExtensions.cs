@@ -1,6 +1,6 @@
 using AgentLedger.Common.Abstractions;
-using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
+using AgentLedger.Core.Helpers;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
 using AgentLedger.Hosting.Models;
@@ -53,21 +53,16 @@ public static class ServiceCollectionExtensions
     /// <typeparam name="TWorkflow">A class that implements <see cref="IWorkflow{TInput, TOutput}"/>.</typeparam>
     /// <param name="services">The host's service collection.</param>
     /// <returns>The same service collection, so calls can be chained.</returns>
-    /// <exception cref="AgentLedgerException"><c>AGLC0101-02</c> when <typeparamref name="TWorkflow"/> is not a workflow.</exception>
+    /// <exception cref="AgentLedgerException">
+    /// <c>AGLC0101-02</c> when <typeparamref name="TWorkflow"/> does not implement
+    /// <see cref="IWorkflow{TInput, TOutput}"/> exactly once.
+    /// </exception>
     public static IServiceCollection AddAgentLedgerWorkflow<TWorkflow>(this IServiceCollection services)
         where TWorkflow : class
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        var isWorkflow = typeof(TWorkflow)
-            .GetInterfaces()
-            .Any(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IWorkflow<,>));
-        if (!isWorkflow)
-        {
-            throw new AgentLedgerException(
-                ErrorCodes.WorkflowTypeInvalid,
-                $"{typeof(TWorkflow).Name} is registered as a workflow but does not implement IWorkflow<TInput, TOutput>.");
-        }
+        WorkflowTypes.GetWorkflowInterface(typeof(TWorkflow));
 
         services.TryAddTransient<TWorkflow>();
         services.AddSingleton(new WorkflowRegistration(typeof(TWorkflow)));

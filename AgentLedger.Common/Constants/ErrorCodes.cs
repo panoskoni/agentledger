@@ -19,7 +19,8 @@ public static class ErrorCodes
     public const string WorkflowNotRegistered = "AGLC0101-01";
 
     /// <summary>
-    /// A type registered as a workflow does not implement <c>IWorkflow&lt;TInput, TOutput&gt;</c>.
+    /// A type registered as a workflow does not implement <c>IWorkflow&lt;TInput, TOutput&gt;</c>
+    /// exactly once.
     /// </summary>
     public const string WorkflowTypeInvalid = "AGLC0101-02";
 

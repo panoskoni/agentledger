@@ -9,7 +9,7 @@
     {
       "code": "AGLC0101-02",
       "name": "WorkflowTypeInvalid",
-      "description": "A type registered as a workflow does not implement IWorkflow<TInput, TOutput>."
+      "description": "A type registered as a workflow does not implement IWorkflow<TInput, TOutput> exactly once. A run stores one input and one output type, so a class that implements the interface twice could be resumed through the wrong one."
     },
     {
       "code": "AGLC0101-03",
