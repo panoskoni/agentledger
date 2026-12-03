@@ -2,10 +2,10 @@ using AgentLedger.Samples.RefundAgent;
 
 var builder = WebApplication.CreateBuilder(args);
 
-var startup = new Startup();
+var startup = new Startup(builder.Configuration);
 startup.ConfigureServices(builder.Services);
 
 var app = builder.Build();
-startup.Configure(app);
+await startup.ConfigureAsync(app);
 
-app.Run();
+await app.RunAsync();

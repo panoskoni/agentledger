@@ -2,9 +2,23 @@
 
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <!-- The container image is chiseled and has no ICU; amounts are parsed and written with the
+         invariant culture anyway. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.1" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.1" />
+    <PackageReference Include="Npgsql.OpenTelemetry" Version="10.0.4" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentLedger.EntityFrameworkCore\AgentLedger.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\AgentLedger.Hosting\AgentLedger.Hosting.csproj" />
   </ItemGroup>
 
