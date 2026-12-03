@@ -51,6 +51,23 @@ public static class ErrorCodes
     public const string RunAlreadyActive = "AGLC0302-01";
 
     /// <summary>
+    /// The policy of a tool or the budget of a model call cannot be applied: a retry budget is out
+    /// of range, or a tool that is not safe to retry has a budget of more than one attempt.
+    /// </summary>
+    public const string ToolPolicyInvalid = "AGLC0401-01";
+
+    /// <summary>
+    /// A tool declares that it is checkable but does not implement <c>ICheckableTool</c>.
+    /// </summary>
+    public const string ToolCheckMissing = "AGLC0401-02";
+
+    /// <summary>
+    /// The chat client of a model call invokes functions itself, so the tool calls of the model
+    /// would run inside one step, outside the tool safety rules.
+    /// </summary>
+    public const string ChatClientInvokesFunctions = "AGLC0402-01";
+
+    /// <summary>
     /// Another writer already recorded a step at the same position of the run.
     /// </summary>
     public const string StepPositionTaken = "AGLS0101-01";
@@ -59,6 +76,12 @@ public static class ErrorCodes
     /// A step was appended after a position that has no step yet, so the journal would have a gap.
     /// </summary>
     public const string StepOutOfOrder = "AGLS0101-02";
+
+    /// <summary>
+    /// The outcome of a step was to replace its started record, but the position holds no started
+    /// step with that name; another writer recorded the outcome first.
+    /// </summary>
+    public const string StepNotStarted = "AGLS0101-03";
 
     /// <summary>
     /// The journal holds a step in a state the replay cannot continue from.

@@ -6,7 +6,8 @@ namespace AgentLedger.Common.Abstractions;
 /// Stores runs and their steps.
 /// </summary>
 /// <remarks>
-/// - A step is never changed once it is appended; only its run changes state.
+/// - A step changes at most once after it is appended: a started step gets its outcome. Apart from
+///   that, only the run changes state.
 /// - When a write throws anything other than <see cref="Exceptions.AgentLedgerException"/>, the
 ///   runner passes it on as <c>AGLS0201-01</c> and the run stays running, so a store that fails for
 ///   a moment never fails a run.
@@ -46,4 +47,19 @@ public interface IJournalStore
     /// position before it has no step; <c>AGLC0301-01</c> when the run does not exist.
     /// </exception>
     Task AppendStepAsync(StepRecord step, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Replaces a started step with its outcome, at <see cref="StepRecord.Sequence"/>.
+    /// </summary>
+    /// <remarks>
+    /// A call to a tool that is not safe to retry is appended as <see cref="StepStatus.Started"/>
+    /// before the call, and its outcome replaces that record once the call ends. The check that the
+    /// position holds a started step with the same name and the write must be one atomic operation,
+    /// so two writers can never both record the outcome of one call.
+    /// </remarks>
+    /// <exception cref="Exceptions.AgentLedgerException">
+    /// <c>AGLS0101-03</c> when the position holds no started step with the name of
+    /// <paramref name="step"/>; <c>AGLC0301-01</c> when the run does not exist.
+    /// </exception>
+    Task CompleteStepAsync(StepRecord step, CancellationToken cancellationToken = default);
 }

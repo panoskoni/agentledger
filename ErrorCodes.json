@@ -37,6 +37,21 @@
       "description": "The run is executing in this runner already, so a second caller would run its next step a second time. A run is executed by one caller at a time; wait for the first call to return."
     },
     {
+      "code": "AGLC0401-01",
+      "name": "ToolPolicyInvalid",
+      "description": "The policy of a tool or the budget of a model call cannot be applied: a retry budget has fewer than one attempt, a negative delay or a timeout outside 10 ms to 1 day, or a tool that is not safe to retry has a budget of more than one attempt."
+    },
+    {
+      "code": "AGLC0401-02",
+      "name": "ToolCheckMissing",
+      "description": "A tool declares that it is checkable but does not implement ICheckableTool<TInput, TOutput>, so an unknown outcome could not be checked."
+    },
+    {
+      "code": "AGLC0402-01",
+      "name": "ChatClientInvokesFunctions",
+      "description": "The chat client of a model call invokes functions itself, for example through FunctionInvokingChatClient. The tool calls of the model would run inside one step, outside the tool safety rules, and again after a crash; pass a client without function invocation and call each tool with CallToolAsync."
+    },
+    {
       "code": "AGLS0101-01",
       "name": "StepPositionTaken",
       "description": "Another writer already recorded a step at the same position of the run."
@@ -45,6 +60,11 @@
       "code": "AGLS0101-02",
       "name": "StepOutOfOrder",
       "description": "A step was appended after a position that has no step yet, so the journal would have a gap."
+    },
+    {
+      "code": "AGLS0101-03",
+      "name": "StepNotStarted",
+      "description": "The outcome of a step was to replace its started record, but the position holds no started step with that name; another writer recorded the outcome first."
     },
     {
       "code": "AGLS0102-01",

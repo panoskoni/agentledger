@@ -120,6 +120,66 @@ public class InMemoryJournalStoreTests
 
     #endregion
 
+    #region CompleteStepAsync
+
+    // The outcome of a call that is not safe to retry replaces its started record at the same
+    // position, so the replay finds the outcome where the call was.
+    [Fact]
+    public async Task CompleteStepAsync_GivenAStartedStep_ShouldReplaceItWithItsOutcome()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), TestToken);
+        await _sut.AppendStepAsync(CreateStartedStep(sequence: 0, name: "charge"), TestToken);
+
+        // Act
+        await _sut.CompleteStepAsync(CreateStep(sequence: 0, name: "charge"), TestToken);
+
+        // Assert
+        var step = (await _sut.GetStepsAsync(s_runId, TestToken)).ShouldHaveSingleItem();
+        step.Status.ShouldBe(StepStatus.Completed);
+    }
+
+    // A step that has its outcome already was completed by another writer; a second outcome would
+    // overwrite the first one.
+    [Fact]
+    public async Task CompleteStepAsync_GivenAStepThatHasItsOutcome_ShouldThrowStepNotStarted()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), TestToken);
+        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "charge"), TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.CompleteStepAsync(CreateStep(sequence: 0, name: "charge"), TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepNotStarted);
+    }
+
+    // An outcome for a position without a started step, or for another step name, belongs to a
+    // call that the journal does not hold.
+    [Theory]
+    [InlineData(0, "refund")]
+    [InlineData(1, "charge")]
+    public async Task CompleteStepAsync_GivenAnotherNameOrPosition_ShouldThrowStepNotStarted(int sequence, string name)
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), TestToken);
+        await _sut.AppendStepAsync(CreateStartedStep(sequence: 0, name: "charge"), TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.CompleteStepAsync(CreateStep(sequence, name), TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepNotStarted);
+    }
+
+    // An outcome for a run that does not exist points to a bug in the caller.
+    [Fact]
+    public async Task CompleteStepAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
+    {
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.CompleteStepAsync(CreateStep(sequence: 0, name: "charge"), TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunNotFound);
+    }
+
+    #endregion
+
     private static WorkflowRun CreateRun()
     {
         return new WorkflowRun(s_runId, "counting", "3", RunStatus.Running, OutputJson: null, Error: null, s_startedAt, s_startedAt);
@@ -128,6 +188,11 @@ public class InMemoryJournalStoreTests
     private static StepRecord CreateStep(int sequence, string name)
     {
         return new StepRecord(s_runId, sequence, name, StepStatus.Completed, "1", Error: null, s_startedAt, s_startedAt);
+    }
+
+    private static StepRecord CreateStartedStep(int sequence, string name)
+    {
+        return new StepRecord(s_runId, sequence, name, StepStatus.Started, ResultJson: null, Error: null, s_startedAt, CompletedAt: null);
     }
 
     // Appends a step at position 0 and returns whether this writer recorded it.

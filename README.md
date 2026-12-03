@@ -1,6 +1,6 @@
 # AgentLedger
 
-AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. It is at milestone #2: runs, steps and resume work with the in-memory store, and retries, tool safety, the PostgreSQL store and tracing arrive with the next milestones (see [TODOs](#todos)).
+AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. It is at milestone #3: runs, steps, model calls and tools with their safety rules and retry budgets work with the in-memory store, and the PostgreSQL store, approvals and tracing arrive with the next milestones (see [TODOs](#todos)).
 
 ## Table of contents
 - [Prerequisites](#prerequisites)
@@ -68,6 +68,41 @@ public class OrderConfirmationHandler(IWorkflowRunner runner, OrderConfirmationW
 - A run is executed by one caller at a time. The runner refuses a second call for a run it is executing; until the leases of #4, only one host may execute a run.
 - The in-memory store keeps runs only while the process lives; the PostgreSQL store arrives with #4.
 
+A tool declares how it behaves when its call is repeated. A payment API that does not deduplicate is never retried, but its charges can be looked up, so it is checkable:
+
+```csharp
+public class ChargeCardTool(IPaymentClient payments) : ICheckableTool<ChargeRequest, Charge>
+{
+    public string Name => "charge-card";
+
+    public ToolPolicy Policy => ToolPolicy.Checkable;
+
+    public Task<Charge> InvokeAsync(ChargeRequest input, ToolCall call, CancellationToken cancellationToken = default)
+    {
+        return payments.ChargeAsync(input.OrderId, input.Amount, call.IdempotencyKey, cancellationToken);
+    }
+
+    public async Task<ToolCheck<Charge>> CheckAsync(ChargeRequest input, ToolCall call, CancellationToken cancellationToken = default)
+    {
+        var charge = await payments.FindChargeAsync(call.IdempotencyKey, cancellationToken);
+
+        return charge is null ? new ToolCheck<Charge>.NotDone() : new ToolCheck<Charge>.Done(charge);
+    }
+}
+```
+
+A workflow asks the model and calls the tool through its context:
+
+```csharp
+var response = await context.CallModelAsync("read-request", chatClient, [new ChatMessage(ChatRole.User, request.Text)], cancellationToken: cancellationToken);
+var charge = await context.CallToolAsync(chargeCard, new ChargeRequest(request.OrderId, request.Amount), cancellationToken);
+```
+
+- A model call is retried within its budget, and its response is journaled, so a resumed run never sends the prompt of a finished step again. The chat client must not invoke functions itself; the workflow calls each tool the model asks for with `CallToolAsync`.
+- A tool that is safe to retry is retried within its budget. A tool that is never retried or checkable gets a started record before its one call, so a call that times out, fails or is cut off by a stopping host is never made again: a checkable tool is checked, and an outcome that stays unknown stops the run with `RunStatus.OutcomeUnknown`.
+- The idempotency key of a call is `{runId}:{stepName}`, the same on every attempt and every resume.
+- `RetryBudget` sets the attempts, the timeout of each attempt and the wait between them; the defaults explain every timeout value in a comment.
+
 ## Local development
 ```powershell
 git clone https://github.com/panoskoni/agentledger.git
@@ -80,8 +115,8 @@ The sample host then answers on `http://localhost:5000/health` with its status a
 
 | Project | Purpose |
 |---------|---------|
-| `AgentLedger.Common` | The contract: `IWorkflow`, `IWorkflowContext`, `IWorkflowRunner`, `IJournalStore`, `IWorkflowCatalog`, the journal models, the error codes, `AgentLedgerException` and `StepFailedException`. Tool authors and store implementers reference only this project. |
-| `AgentLedger.Core` | The engine: `WorkflowRunner`, the step replay and the in-memory journal store. |
+| `AgentLedger.Common` | The contract: `IWorkflow`, `IWorkflowContext`, `IWorkflowRunner`, `IJournalStore`, `IWorkflowCatalog`, `ITool` and `ICheckableTool`, the tool policies and retry budgets, the journal models, the error codes and the exceptions. Tool authors and store implementers reference only this project, which depends on `Microsoft.Extensions.AI.Abstractions` and nothing else. |
+| `AgentLedger.Core` | The engine: `WorkflowRunner`, the step replay, the tool and model calls with their Polly retry budgets, and the in-memory journal store. |
 | `AgentLedger.Hosting` | Registration in a .NET host through `AddAgentLedger()` and `AddAgentLedgerWorkflow<TWorkflow>()`, and the background resumer from #4. |
 | `AgentLedger.Samples.RefundAgent` | An ASP.NET Core host that shows the library on a refund workflow. |
 | `AgentLedger.CommonTests` | Shared fakes and workflows for the tests; it contains no tests. |
@@ -111,8 +146,8 @@ The script builds the solution and runs every test project. `README.Tests.md` de
 Not available yet: the sample host gets a Dockerfile together with the crash demo in #5.
 
 ## TODOs
-- [ ] #1 Solution skeleton, build settings and CI
-- [ ] #2 Durable step journal and run resume
+- [x] #1 Solution skeleton, build settings and CI
+- [x] #2 Durable step journal and run resume
 - [ ] #3 Model calls, tool safety and retry budgets
 - [ ] #4 PostgreSQL store, background resumer and approvals
 - [ ] #5 Tracing, the refund agent sample and release 0.1.0
