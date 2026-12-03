@@ -1,0 +1,140 @@
+using System.Reflection;
+using AgentLedger.Common.Abstractions;
+using AgentLedger.Common.Constants;
+using AgentLedger.Common.Exceptions;
+using AgentLedger.Common.Models;
+using AgentLedger.Core.Exceptions;
+using AgentLedger.Core.Helpers;
+using Microsoft.Extensions.Logging;
+
+namespace AgentLedger.Core.Services;
+
+/// <summary>
+/// Starts and resumes workflow runs on top of the journal.
+/// </summary>
+public class WorkflowRunner(
+    IJournalStore journal,
+    IWorkflowCatalog catalog,
+    TimeProvider timeProvider,
+    ILogger<WorkflowRunner> logger) : IWorkflowRunner
+{
+    private static readonly MethodInfo s_resumeTypedMethod =
+        typeof(WorkflowRunner).GetMethod(nameof(ResumeTypedAsync), BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    public async Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+
+        var now = timeProvider.GetUtcNow();
+        var run = new WorkflowRun(
+            RunId: Guid.CreateVersion7(now),
+            WorkflowName: workflow.Name,
+            InputJson: JournalSerializer.Serialize(input),
+            Status: RunStatus.Running,
+            OutputJson: null,
+            Error: null,
+            CreatedAt: now,
+            UpdatedAt: now);
+
+        await journal.CreateRunAsync(run, cancellationToken);
+        logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
+
+        await ExecuteAsync(workflow, run, input, recordedSteps: [], cancellationToken);
+
+        return run.RunId;
+    }
+
+    public async Task<WorkflowRun> ResumeAsync(Guid runId, CancellationToken cancellationToken = default)
+    {
+        var run = await journal.GetRunAsync(runId, cancellationToken)
+            ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
+
+        if (run.Status is not RunStatus.Running)
+        {
+            return run;
+        }
+
+        var workflow = catalog.FindWorkflow(run.WorkflowName)
+            ?? throw new AgentLedgerException(
+                ErrorCodes.WorkflowNotRegistered,
+                $"No workflow is registered under the name '{run.WorkflowName}', so run {runId} cannot be resumed.");
+
+        var recordedSteps = await journal.GetStepsAsync(runId, cancellationToken);
+        logger.LogInformation(
+            "Resuming run {RunId} of workflow {WorkflowName} after {StepCount} recorded steps.",
+            run.RunId,
+            run.WorkflowName,
+            recordedSteps.Count);
+
+        // The input and output types of the workflow are known only at run time here, so the typed
+        // execution is entered through reflection, once per resume.
+        var workflowInterface = GetWorkflowInterface(workflow.GetType(), run.WorkflowName);
+        var resume = s_resumeTypedMethod.MakeGenericMethod(workflowInterface.GetGenericArguments());
+        await (Task)resume.Invoke(this, [workflow, run, recordedSteps, cancellationToken])!;
+
+        return (await journal.GetRunAsync(runId, cancellationToken))!;
+    }
+
+    public Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)
+    {
+        return journal.GetRunAsync(runId, cancellationToken);
+    }
+
+    private Task ResumeTypedAsync<TInput, TOutput>(object workflow, WorkflowRun run, IReadOnlyList<StepRecord> recordedSteps, CancellationToken cancellationToken)
+    {
+        var input = JournalSerializer.Deserialize<TInput>(run.InputJson, $"the input of run {run.RunId}");
+
+        return ExecuteAsync((IWorkflow<TInput, TOutput>)workflow, run, input, recordedSteps, cancellationToken);
+    }
+
+    private async Task ExecuteAsync<TInput, TOutput>(
+        IWorkflow<TInput, TOutput> workflow,
+        WorkflowRun run,
+        TInput input,
+        IReadOnlyList<StepRecord> recordedSteps,
+        CancellationToken cancellationToken)
+    {
+        var context = new WorkflowContext(run.RunId, recordedSteps, journal, timeProvider);
+
+        try
+        {
+            var output = await workflow.RunAsync(context, input, cancellationToken);
+            context.EnsureEveryRecordedStepWasReplayed();
+
+            var completed = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), UpdatedAt = timeProvider.GetUtcNow() };
+            await journal.UpdateRunAsync(completed, CancellationToken.None);
+            logger.LogInformation("Run {RunId} of workflow {WorkflowName} completed.", run.RunId, run.WorkflowName);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The host is stopping. The run stays running, so the next resume continues after its
+            // last recorded step.
+            logger.LogInformation("Run {RunId} of workflow {WorkflowName} stopped before it finished; it resumes after its last recorded step.", run.RunId, run.WorkflowName);
+            throw;
+        }
+        catch (AgentLedgerException)
+        {
+            // A journal mismatch or a conflict with another writer is not a failure of the workflow:
+            // the run stays running, so it can be resumed once the cause is fixed.
+            throw;
+        }
+        catch (Exception exception)
+        {
+            // A failed workflow is a normal outcome: it is recorded on the run and not thrown.
+            var error = exception is ReplayedStepFailureException replayed ? replayed.Error : RecordedError.From(exception);
+            var failed = run with { Status = RunStatus.Failed, Error = error, UpdatedAt = timeProvider.GetUtcNow() };
+            await journal.UpdateRunAsync(failed, CancellationToken.None);
+            logger.LogWarning(exception, "Run {RunId} of workflow {WorkflowName} failed.", run.RunId, run.WorkflowName);
+        }
+    }
+
+    private static Type GetWorkflowInterface(Type workflowType, string workflowName)
+    {
+        return workflowType
+            .GetInterfaces()
+            .FirstOrDefault(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IWorkflow<,>))
+            ?? throw new AgentLedgerException(
+                ErrorCodes.WorkflowTypeInvalid,
+                $"The workflow registered as '{workflowName}' ({workflowType.Name}) does not implement IWorkflow<TInput, TOutput>.");
+    }
+}
