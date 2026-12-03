@@ -13,9 +13,12 @@ public interface IWorkflowRunner
     /// <remarks>
     /// - A workflow that fails is a normal outcome: the run is stored as failed and its id is
     ///   returned.
-    /// - When <paramref name="cancellationToken"/> stops the run, the run stays running and the
+    /// - When <paramref name="cancellationToken"/> stops the run, the run stays running and an
     ///   <see cref="OperationCanceledException"/> is passed on; <see cref="ResumeAsync"/> continues
-    ///   it later.
+    ///   it later. Nothing is marked failed while the host stops: no new step starts, and a step
+    ///   that throws meanwhile is not recorded.
+    /// - A store that fails to write leaves the run running as well, and
+    ///   <see cref="Exceptions.AgentLedgerException"/> <c>AGLS0201-01</c> is passed on.
     /// </remarks>
     /// <returns>The id of the run.</returns>
     Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default);

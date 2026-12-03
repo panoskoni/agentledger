@@ -26,7 +26,12 @@ public interface IWorkflowContext
     /// </remarks>
     /// <param name="name">The step name; it must not contain <c>#</c> or start with <c>agentledger:</c>.</param>
     /// <param name="action">The work of the step.</param>
-    /// <param name="cancellationToken">Stops the run; the step is not recorded and runs again on resume.</param>
+    /// <param name="cancellationToken">
+    /// Stops the step, in addition to the token of the run, which the action always gets as well.
+    /// Once the token of the run is cancelled the host is stopping: no new step starts, and a step
+    /// that throws meanwhile is not recorded and runs again on resume. A step stopped only by this
+    /// token fails like any other step.
+    /// </param>
     /// <returns>The result of the step, from the action or from the journal.</returns>
     Task<TResult> StepAsync<TResult>(string name, Func<CancellationToken, Task<TResult>> action, CancellationToken cancellationToken = default);
 

@@ -98,6 +98,30 @@ public class WorkflowContextTests
         run.Error.ShouldNotBeNull().Type.ShouldBe(typeof(InvalidOperationException).FullName);
     }
 
+    // A workflow that passes no token to a step must still be stoppable, so the action gets a token
+    // that stops with the run.
+    [Fact]
+    public async Task StepAsync_GivenNoTokenOfItsOwn_ShouldGiveTheActionATokenThatStopsWithTheRun()
+    {
+        // Arrange
+        using var host = new CancellationTokenSource();
+        var stoppedWithTheRun = false;
+        var workflow = new DelegateWorkflow<int, int>("forgetful", async (context, _, _) =>
+            await context.StepAsync("wait", stepToken =>
+            {
+                host.Cancel();
+                stoppedWithTheRun = stepToken.IsCancellationRequested;
+                return Task.FromResult(1);
+            }, CancellationToken.None));
+        _catalog.Add(workflow);
+
+        // Act
+        await _sut.StartAsync(workflow, 1, host.Token);
+
+        // Assert
+        stoppedWithTheRun.ShouldBeTrue();
+    }
+
     // A workflow may catch a failed step and go on. On replay the original exception no longer
     // exists, so both attempts must throw the same type, or the resumed run takes another branch.
     [Fact]

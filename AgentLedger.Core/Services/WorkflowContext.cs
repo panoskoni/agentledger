@@ -10,11 +10,16 @@ namespace AgentLedger.Core.Services;
 /// The journal of one run while its workflow executes: recorded steps are replayed in order, and
 /// every new step is appended once it finishes.
 /// </summary>
+/// <remarks>
+/// The context holds the token of the run: once it is cancelled the host is stopping, and no new
+/// step starts.
+/// </remarks>
 internal sealed class WorkflowContext(
     Guid runId,
     IReadOnlyList<StepRecord> recordedSteps,
     IJournalStore journal,
-    TimeProvider timeProvider) : IWorkflowContext
+    TimeProvider timeProvider,
+    CancellationToken runCancellationToken) : IWorkflowContext
 {
     private const string ReservedPrefix = "agentledger:";
     private const string UtcNowStepName = ReservedPrefix + "utc-now";
@@ -106,19 +111,36 @@ internal sealed class WorkflowContext(
 
     private async Task<TResult> ExecuteAsync<TResult>(string stepName, int sequence, Func<CancellationToken, Task<TResult>> action, CancellationToken cancellationToken)
     {
+        // A host that is stopping starts no new step, also when the action would ignore its token.
+        // Recorded steps are still replayed, because a replay runs nothing.
+        runCancellationToken.ThrowIfCancellationRequested();
+
+        // The action stops with the run as well as with the token of the step, so a workflow that
+        // passes no token to a step can still be stopped.
+        using var stepCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellationToken, cancellationToken);
         var startedAt = timeProvider.GetUtcNow();
         TResult result;
         string resultJson;
 
         try
         {
-            result = await action(cancellationToken);
+            result = await action(stepCancellation.Token);
 
             // Inside the try, because a result that cannot be stored fails the step the same way
             // on every attempt.
             resultJson = JournalSerializer.Serialize(result);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
+        {
+            // The host is stopping, and an error during a shutdown is often caused by the shutdown
+            // itself: a closed socket, a disposed client. It says nothing about the step, so the
+            // step is not recorded and runs again on resume.
+            throw new OperationCanceledException(
+                $"The host stopped while step '{stepName}' of run {RunId} ran; the step runs again on resume.",
+                exception,
+                runCancellationToken);
+        }
+        catch (Exception exception)
         {
             // The failure goes into the journal, so a resumed run gets the same StepFailedException
             // instead of running the step again. CancellationToken.None, because the record must

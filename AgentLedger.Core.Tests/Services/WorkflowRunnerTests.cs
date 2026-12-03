@@ -85,6 +85,66 @@ public class WorkflowRunnerTests
         (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Count.ShouldBe(2);
     }
 
+    // A step whose action ignores its token would keep a stopping host busy, and its side effect
+    // would happen after the host was asked to stop. The step that finished while the host stopped
+    // must still be recorded, or it would run again on resume.
+    [Fact]
+    public async Task StartAsync_WhenTheHostStopsBeforeAStep_ShouldNotStartTheStep()
+    {
+        // Arrange
+        using var host = new CancellationTokenSource();
+        var runId = Guid.Empty;
+        var secondStepRuns = 0;
+        var workflow = new DelegateWorkflow<int, int>("stopping", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            await context.StepAsync("first", _ =>
+            {
+                host.Cancel();
+                return Task.FromResult(1);
+            }, token);
+
+            // The action ignores its token, so only the check before the step can stop it.
+            return await context.StepAsync("second", _ => Task.FromResult(++secondStepRuns), token);
+        });
+        var sut = CreateRunner();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(() => sut.StartAsync(workflow, 1, host.Token));
+
+        // Assert
+        secondStepRuns.ShouldBe(0);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().Name.ShouldBe("first");
+    }
+
+    // A stopping host often breaks the calls that still run: a closed socket, a disposed client.
+    // Such an error says nothing about the step, so it must not fail the run for good.
+    [Fact]
+    public async Task StartAsync_WhenAStepFailsWhileTheHostStops_ShouldLeaveTheRunRunningWithoutRecordingTheStep()
+    {
+        // Arrange
+        using var host = new CancellationTokenSource();
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("interrupted", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync<int>("call-tool", _ =>
+            {
+                host.Cancel();
+                throw new IOException("The socket was closed.");
+            }, token);
+        });
+        var sut = CreateRunner();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(() => sut.StartAsync(workflow, 1, host.Token));
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
     // A store that fails for a moment is not a failure of the workflow: the run must stay
     // resumable, and the caller must learn that the store failed.
     [Fact]

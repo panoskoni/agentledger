@@ -93,7 +93,7 @@ public class WorkflowRunner(
         IReadOnlyList<StepRecord> recordedSteps,
         CancellationToken cancellationToken)
     {
-        var context = new WorkflowContext(run.RunId, recordedSteps, journal, timeProvider);
+        var context = new WorkflowContext(run.RunId, recordedSteps, journal, timeProvider, cancellationToken);
         WorkflowRun finished;
         Exception? failure = null;
 
@@ -104,12 +104,18 @@ public class WorkflowRunner(
 
             finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), UpdatedAt = timeProvider.GetUtcNow() };
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (cancellationToken.IsCancellationRequested && exception is not AgentLedgerException)
         {
-            // The host is stopping. The run stays running, so the next resume continues after its
-            // last recorded step.
+            // The host is stopping. Nothing is marked failed while it stops, because an error during
+            // a shutdown is often caused by the shutdown itself; the run stays running, and the next
+            // resume continues after its last recorded step and decides.
             logger.LogInformation("Run {RunId} of workflow {WorkflowName} stopped before it finished; it resumes after its last recorded step.", run.RunId, run.WorkflowName);
-            throw;
+            if (exception is OperationCanceledException)
+            {
+                throw;
+            }
+
+            throw new OperationCanceledException($"The host stopped while run {run.RunId} ran; the run resumes after its last recorded step.", exception, cancellationToken);
         }
         catch (Exception exception) when (exception is not AgentLedgerException)
         {
