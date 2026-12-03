@@ -6,10 +6,32 @@ on:
   pull_request:
     branches: [ main, develop ]
 
+permissions:
+  contents: read
+
+# A new push to the same branch or pull request cancels the run it replaces.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
 jobs:
   build-and-test:
-    name: Build and test
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.os }} / ${{ matrix.configuration }}
+    runs-on: ${{ matrix.os }}
+    # The suite takes under a minute today. 15 minutes leaves room for the PostgreSQL integration
+    # tests from #4 and stops a hung run long before the default of 6 hours.
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-2025 ]
+        # Debug fails on any warning; Release is the configuration the packages are built in.
+        configuration: [ Debug, Release ]
 
     steps:
       - name: Check out the repository
@@ -20,6 +42,11 @@ jobs:
         with:
           global-json-file: global.json
 
-      # Debug, because warnings are errors only in Debug; a warning fails the pipeline.
-      - name: Build and run the tests
-        run: bash run-tests.sh Debug
+      - name: Build and run the tests with run-tests.sh
+        if: runner.os == 'Linux'
+        run: bash run-tests.sh ${{ matrix.configuration }}
+
+      - name: Build and run the tests with run-tests.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./run-tests.ps1 -Configuration ${{ matrix.configuration }}
