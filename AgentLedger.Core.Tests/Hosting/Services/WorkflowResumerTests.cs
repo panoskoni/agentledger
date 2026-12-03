@@ -121,6 +121,28 @@ public class WorkflowResumerTests
         run.OutputJson.ShouldBe("6");
     }
 
+    // A store that fails for a moment must not stop the resumer; it looks again at its next poll
+    // and executes the run then.
+    [Fact]
+    public async Task ExecuteAsync_WhenAClaimFails_ShouldExecuteTheRunAtTheNextPoll()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(new InMemoryJournalStore());
+        journal.FailNextClaim();
+        await using var provider = CreateProvider(journal);
+        var runner = provider.GetRequiredService<IWorkflowRunner>();
+        var runId = await runner.EnqueueAsync(provider.GetRequiredService<CountingWorkflow>(), 3, TestToken);
+
+        // Act
+        await StartHostedServicesAsync(provider);
+        var run = await WaitForStatusAsync(runner, runId, RunStatus.Completed, advanceTheClock: true);
+        await StopHostedServicesAsync(provider);
+
+        // Assert
+        run.OutputJson.ShouldBe("6");
+        Enumerable.Range(0, 3).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
     #endregion
 
     #region StopAsync

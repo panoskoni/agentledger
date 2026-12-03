@@ -19,6 +19,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     private RunStatus? _failingRunStatus;
     private Exception? _renewalFailure;
     private Action? _afterNextClaim;
+    private bool _failNextClaim;
 
     /// <summary>
     /// Completes with the result of the first renewal of a lease, so a test can wait for a
@@ -58,6 +59,14 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     public void FailNextRenewalWith(Exception exception)
     {
         _renewalFailure = exception;
+    }
+
+    /// <summary>
+    /// Fails the next claim of a resumer before it claims anything.
+    /// </summary>
+    public void FailNextClaim()
+    {
+        _failNextClaim = true;
     }
 
     /// <summary>
@@ -124,6 +133,12 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
 
     public async Task<IReadOnlyList<RunLease>> ClaimRunsAsync(string owner, DateTimeOffset now, TimeSpan duration, int maxCount, CancellationToken cancellationToken = default)
     {
+        if (_failNextClaim)
+        {
+            _failNextClaim = false;
+            throw LostConnection();
+        }
+
         var leases = await inner.ClaimRunsAsync(owner, now, duration, maxCount, cancellationToken);
         if (leases.Count > 0 && Interlocked.Exchange(ref _afterNextClaim, null) is { } action)
         {

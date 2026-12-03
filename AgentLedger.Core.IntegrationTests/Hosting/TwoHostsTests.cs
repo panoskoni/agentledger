@@ -48,7 +48,8 @@ public sealed class TwoHostsTests(PostgreSqlFixture fixture)
     }
 
     // A host that dies in the middle of a run never releases its lease. Once the lease expired,
-    // another host must take the run over and finish it, and the dead host may no longer write.
+    // another host must take the run over, replay the step the dead host recorded instead of running
+    // it again, finish the run, and the dead host may no longer write.
     [Fact]
     public async Task Resumer_GivenARunOfAHostThatDied_ShouldTakeItOverOnceTheLeaseExpired()
     {
@@ -58,6 +59,8 @@ public sealed class TwoHostsTests(PostgreSqlFixture fixture)
         await using var host = await TestHost.CreateAsync(connectionString, "host-b", log);
         var runId = await host.Runner.EnqueueAsync(host.Workflow<LoggingWorkflow>(), StepCount, TestToken);
         var deadLease = (await host.Journal.TryClaimRunAsync(runId, "dead-host", DateTimeOffset.UtcNow, TimeSpan.FromSeconds(2), TestToken)).ShouldNotBeNull();
+        var stepOfTheDeadHost = new StepRecord { RunId = runId, Sequence = 0, Name = "step-0", Status = StepStatus.Completed, ResultJson = "1", StartedAt = DateTimeOffset.UtcNow, CompletedAt = DateTimeOffset.UtcNow };
+        await host.Journal.AppendStepAsync(stepOfTheDeadHost, deadLease.FencingToken, TestToken);
 
         // Act
         await host.StartAsync();
@@ -65,6 +68,8 @@ public sealed class TwoHostsTests(PostgreSqlFixture fixture)
 
         // Assert
         run.OutputJson.ShouldBe("10");
+        log.CountOf(runId, 0).ShouldBe(0);
+        Enumerable.Range(1, StepCount - 1).Select(step => log.CountOf(runId, step)).ShouldAllBe(count => count == 1);
         var lateStep = new StepRecord { RunId = runId, Sequence = StepCount, Name = "late-step", Status = StepStatus.Completed, StartedAt = DateTimeOffset.UtcNow };
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => host.Journal.AppendStepAsync(lateStep, deadLease.FencingToken, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);

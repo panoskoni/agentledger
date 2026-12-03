@@ -42,8 +42,9 @@ public sealed class TestHost : IAsyncDisposable
         services.AddSingleton(log);
         services.AddSingleton(new StepCounter());
 
-        // Short leases, so a test can wait for one to expire; the heartbeat stays at a third.
-        services.AddSingleton(new WorkflowRunnerOptions { Owner = owner, LeaseDuration = TimeSpan.FromSeconds(3), HeartbeatInterval = TimeSpan.FromSeconds(1) });
+        // The default lease of 30 seconds, so a slow CI machine cannot let a lease expire under a
+        // healthy run; a test that needs a lease to expire claims one of its own.
+        services.AddSingleton(new WorkflowRunnerOptions { Owner = owner });
         services.AddAgentLedger();
         services.AddAgentLedgerPostgreSql(connectionString);
         services.AddAgentLedgerWorkflow<LoggingWorkflow>();
