@@ -365,6 +365,61 @@ public class WorkflowRunnerTests
 
     #endregion
 
+    #region EnqueueAsync
+
+    // A caller that only stores a run must get its id at once, and nothing of the workflow may run
+    // until a resumer or a resume picks the run up.
+    [Fact]
+    public async Task EnqueueAsync_GivenARegisteredWorkflow_ShouldStoreTheRunWithoutExecutingIt()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.EnqueueAsync(workflow, StepCount, TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+        (await _journal.ClaimRunsAsync("a-resumer", s_startTime, TimeSpan.FromSeconds(30), maxCount: 10, TestToken)).ShouldHaveSingleItem().RunId.ShouldBe(runId);
+    }
+
+    // An enqueued run is a run like any other: a resume executes it from the first step.
+    [Fact]
+    public async Task EnqueueAsync_ThenResumeAsync_ShouldExecuteTheRun()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.EnqueueAsync(workflow, StepCount, TestToken);
+
+        // Act
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // A run that no host can find again could never be resumed, so it must not be stored either.
+    [Fact]
+    public async Task EnqueueAsync_GivenAnUnregisteredWorkflow_ShouldThrowWorkflowNotRegistered()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.EnqueueAsync(workflow, StepCount, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
+        (await _journal.ClaimRunsAsync("a-resumer", s_startTime, TimeSpan.FromSeconds(30), maxCount: 10, TestToken)).ShouldBeEmpty();
+    }
+
+    #endregion
+
     #region ResumeAsync
 
     // The core promise of the library: whichever step the host stops at, before its body runs, the

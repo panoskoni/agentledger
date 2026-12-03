@@ -71,6 +71,20 @@ public class WorkflowRunner : IWorkflowRunner
     /// </summary>
     internal TimeSpan LeaseDuration => _options.LeaseDuration;
 
+    public async Task<Guid> EnqueueAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflow.Name);
+        await EnsureRegisteredAsync(workflow, cancellationToken);
+
+        // Stored without a lease, so the first resumer that looks claims it.
+        var run = CreateRun(workflow, input);
+        await _journal.CreateRunAsync(run, lease: null, cancellationToken);
+        _logger.LogInformation("Enqueued run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
+
+        return run.RunId;
+    }
+
     public async Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workflow);
