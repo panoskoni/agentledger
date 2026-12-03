@@ -15,7 +15,12 @@ COPY AgentLedger.EntityFrameworkCore/AgentLedger.EntityFrameworkCore.csproj Agen
 COPY AgentLedger.Samples.RefundAgent/AgentLedger.Samples.RefundAgent.csproj AgentLedger.Samples.RefundAgent/
 RUN dotnet restore AgentLedger.Samples.RefundAgent/AgentLedger.Samples.RefundAgent.csproj
 
-COPY . .
+# Only the projects of the sample, so a change anywhere else in the repository keeps the build cache.
+COPY AgentLedger.Common/ AgentLedger.Common/
+COPY AgentLedger.Core/ AgentLedger.Core/
+COPY AgentLedger.Hosting/ AgentLedger.Hosting/
+COPY AgentLedger.EntityFrameworkCore/ AgentLedger.EntityFrameworkCore/
+COPY AgentLedger.Samples.RefundAgent/ AgentLedger.Samples.RefundAgent/
 RUN dotnet publish AgentLedger.Samples.RefundAgent/AgentLedger.Samples.RefundAgent.csproj --configuration Release --no-restore --output /app
 
 # Chiseled: no shell and no package manager, and a non-root user by default.

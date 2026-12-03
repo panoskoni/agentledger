@@ -30,6 +30,7 @@ Set-StrictMode -Version Latest
 
 function Wait-Until([string] $Description, [scriptblock] $Condition) {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $lastError = "none"
     while ((Get-Date) -lt $deadline) {
         try {
             if (& $Condition) {
@@ -37,18 +38,29 @@ function Wait-Until([string] $Description, [scriptblock] $Condition) {
             }
         }
         catch {
-            # Not there yet, for example a host that is still starting.
+            # Not there yet, for example a host that is still starting; kept for the timeout message.
+            $lastError = $_
         }
 
         Start-Sleep -Seconds 1
     }
 
-    throw "Timed out after $TimeoutSeconds seconds waiting for $Description."
+    throw "Timed out after $TimeoutSeconds seconds waiting for $Description. Last error: $lastError"
 }
 
+# Throws when Docker cannot tell, so a failing docker command never reads as a crashed agent.
 function Test-AgentRunning {
     $containerId = docker compose ps --all --quiet refund-agent
-    return (docker inspect --format "{{.State.Running}}" $containerId) -eq "true"
+    if (-not $containerId) {
+        throw "docker compose knows no refund-agent container."
+    }
+
+    $running = docker inspect --format "{{.State.Running}}" $containerId
+    if ($LASTEXITCODE -ne 0) {
+        throw "docker inspect failed for the refund-agent container."
+    }
+
+    return $running -eq "true"
 }
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
@@ -77,12 +89,14 @@ try {
         throw "docker compose start failed."
     }
 
-    Wait-Until "run $runId to complete" { (Invoke-RestMethod "$AgentUrl/refunds/$runId").status -eq "Completed" }
+    # Waits until the run leaves Running, so a run that ends otherwise fails the demo at once, with
+    # its status, instead of after the timeout.
+    Wait-Until "run $runId to finish" { (Invoke-RestMethod "$AgentUrl/refunds/$runId").status -ne "Running" }
     $run = Invoke-RestMethod "$AgentUrl/refunds/$runId"
     $charges = @(Invoke-RestMethod "$PaymentsUrl/charges?idempotencyKey=$idempotencyKey")
 
-    if ($run.result.outcome -ne "Refunded" -or $charges.Count -ne 1) {
-        throw "The run ended as $($run.result.outcome) with $($charges.Count) charges; expected one refund paid once."
+    if ($run.status -ne "Completed" -or $run.result.outcome -ne "Refunded" -or $charges.Count -ne 1) {
+        throw "The run ended as $($run.status) ($($run.error)) with $($charges.Count) charges; expected one refund paid once."
     }
 
     Write-Host "The run completed after the restart with charge $($run.result.chargeId), and the payment API holds exactly 1 charge for it: the refund was paid once."

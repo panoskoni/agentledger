@@ -276,10 +276,11 @@ The script runs the whole demo and fails unless the refund was paid exactly once
 
 By hand, the same steps are:
 
-1. Ask for a refund of `order-1002`. The compose file makes the agent crash right after the payment API charged it, before the journal recorded the call, with `Environment.FailFast`, which ends the process like a killed container:
+1. Ask for a refund of `order-1002`. The compose file makes the agent crash right after the payment API answered the charge, before the journal recorded the call, with `Environment.FailFast`, which ends the process like a killed container. The resumer picks the run up within about 10 seconds, so wait until the agent has exited:
 
    ```powershell
    $run = Invoke-RestMethod -Method Post http://localhost:8080/refunds -ContentType application/json -Body '{"text":"Please refund 60 EUR for order-1002, the parcel arrived empty."}'
+   while (docker compose ps --status running --quiet refund-agent) { Start-Sleep -Seconds 1 }
    docker compose ps --all refund-agent
    ```
 
