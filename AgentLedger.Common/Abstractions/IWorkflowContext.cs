@@ -57,4 +57,39 @@ public interface IWorkflowContext
     /// first attempt.
     /// </summary>
     Task<Guid> NewIdAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Calls a tool in a step named after the tool, or returns its recorded output when the run
+    /// already finished the step.
+    /// </summary>
+    /// <remarks>
+    /// The same rules apply as for <see cref="CallToolAsync{TInput, TOutput}(string, ITool{TInput, TOutput}, TInput, CancellationToken)"/>.
+    /// </remarks>
+    Task<TOutput> CallToolAsync<TInput, TOutput>(ITool<TInput, TOutput> tool, TInput input, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Calls a tool in a named step, by the safety of the tool, or returns its recorded output when
+    /// the run already finished the step.
+    /// </summary>
+    /// <remarks>
+    /// - <see cref="Models.ToolSafety.SafeToRetry"/>: a failed call is retried within the budget of
+    ///   the tool, and the step fails with <see cref="Exceptions.StepFailedException"/> once the
+    ///   budget is spent.
+    /// - <see cref="Models.ToolSafety.NeverRetried"/> and <see cref="Models.ToolSafety.Checkable"/>:
+    ///   a started record goes into the journal before the one call. A call that ends without an
+    ///   answer, by a timeout, an error or a host that stops in the middle, is never made again: a
+    ///   checkable tool is checked, and an outcome that stays unknown throws
+    ///   <see cref="Exceptions.ToolOutcomeUnknownException"/>, which stops the run.
+    /// - <see cref="Exceptions.ToolRejectedException"/> from the tool fails the step at once, without
+    ///   a retry or a check.
+    /// - The idempotency key of the call is <c>{runId}:{stepName}</c>, the same on every attempt.
+    /// - A policy that cannot be applied fails with <c>AGLC0401-01</c> or <c>AGLC0401-02</c>
+    ///   before the step starts.
+    /// </remarks>
+    /// <param name="name">The step name; it must not contain <c>#</c> or start with <c>agentledger:</c>.</param>
+    /// <param name="tool">The tool.</param>
+    /// <param name="input">The input of the call; it is not stored.</param>
+    /// <param name="cancellationToken">Stops the call, in addition to the token of the run.</param>
+    /// <returns>The output of the tool, from the call, the check or the journal.</returns>
+    Task<TOutput> CallToolAsync<TInput, TOutput>(string name, ITool<TInput, TOutput> tool, TInput input, CancellationToken cancellationToken = default);
 }

@@ -3,8 +3,9 @@ using AgentLedger.Common.Models;
 namespace AgentLedger.Common.Abstractions;
 
 /// <summary>
-/// A tool that a workflow calls through <c>IWorkflowContext.CallToolAsync</c>, so every call is
-/// journaled and retried, checked or stopped by the safety of the tool.
+/// A tool that a workflow calls through
+/// <see cref="IWorkflowContext.CallToolAsync{TInput, TOutput}(string, ITool{TInput, TOutput}, TInput, CancellationToken)"/>,
+/// so every call is journaled and retried, checked or stopped by the safety of the tool.
 /// </summary>
 /// <remarks>
 /// - Declare the safety honestly: a write that the target does not deduplicate is never safe to

@@ -159,7 +159,7 @@ public class WorkflowRunner(
         IReadOnlyList<StepRecord> recordedSteps,
         CancellationToken cancellationToken)
     {
-        var context = new WorkflowContext(run.RunId, recordedSteps, journal, timeProvider, cancellationToken);
+        var context = new WorkflowContext(run.RunId, recordedSteps, journal, timeProvider, _logger, cancellationToken);
         WorkflowRun finished;
         Exception? failure = null;
 
@@ -183,6 +183,13 @@ public class WorkflowRunner(
 
             throw new OperationCanceledException($"The host stopped while run {run.RunId} ran; the run resumes after its last recorded step.", exception, cancellationToken);
         }
+        catch (ToolOutcomeUnknownException exception)
+        {
+            // A call that is not safe to retry ended without an answer, and no check could settle
+            // it. The run stops instead of calling the tool again; a person settles the outcome.
+            finished = run with { Status = RunStatus.OutcomeUnknown, Error = exception.Error, UpdatedAt = timeProvider.GetUtcNow() };
+            failure = exception;
+        }
         catch (Exception exception) when (exception is not AgentLedgerException)
         {
             // Only the code of the workflow gets here: a step that failed or the workflow itself.
@@ -201,6 +208,10 @@ public class WorkflowRunner(
         if (failure is null)
         {
             _logger.LogInformation("Run {RunId} of workflow {WorkflowName} completed.", run.RunId, run.WorkflowName);
+        }
+        else if (failure is ToolOutcomeUnknownException outcomeUnknown)
+        {
+            _logger.LogWarning(failure, "Run {RunId} of workflow {WorkflowName} stopped, because the outcome of step {StepName} is unknown; a person has to settle it.", run.RunId, run.WorkflowName, outcomeUnknown.StepName);
         }
         else
         {
