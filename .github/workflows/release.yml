@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Without the banner of the first run, a dotnet command prints only what it was asked for.
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
 jobs:
   test:
     name: Test in Release
@@ -68,6 +73,20 @@ jobs:
             echo "::error::CHANGELOG.md has no section '## ${version%%-*}', or it holds no text; rename '## vNext' on the release branch."
             exit 1
           fi
+
+      # The public API is compared with the packages of the release that AgentLedgerApiBaseline in
+      # Directory.Build.props names; the pack finds them in artifacts/baseline, which the upload
+      # below leaves out, because it takes only the packages directly in artifacts.
+      - name: Download the packages of the baseline release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          baseline="$(dotnet msbuild AgentLedger.Common/AgentLedger.Common.csproj -getProperty:AgentLedgerApiBaseline)"
+          if [[ ! "$baseline" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::AgentLedgerApiBaseline is not a released version: '$baseline'."
+            exit 1
+          fi
+          gh release download "v$baseline" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --dir artifacts/baseline
 
       # The version is the tag without its "v"; the libraries are packed by name, because the web
       # samples are not packages.

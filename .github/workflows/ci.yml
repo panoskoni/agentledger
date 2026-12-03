@@ -89,6 +89,19 @@ jobs:
         with:
           global-json-file: global.json
 
+      # The public API is compared with the packages of the release that AgentLedgerApiBaseline in
+      # Directory.Build.props names; the pack finds them in artifacts/baseline.
+      - name: Download the packages of the baseline release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          baseline="$(dotnet msbuild AgentLedger.Common/AgentLedger.Common.csproj -getProperty:AgentLedgerApiBaseline)"
+          if [[ ! "$baseline" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::AgentLedgerApiBaseline is not a released version: '$baseline'."
+            exit 1
+          fi
+          gh release download "v$baseline" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --dir artifacts/baseline
+
       # Package validation runs in the pack, so a package that would fail on the release tag fails
       # on the pull request already.
       - name: Pack the libraries as the release does

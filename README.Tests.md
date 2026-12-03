@@ -39,7 +39,7 @@ The folders inside a test project mirror the folders of the project under test.
 - `dotnet test --solution AgentLedger.slnx` runs the same tests where the test executables are allowed to start.
 - The integration tests need Docker with Linux containers. Where it is missing, set `AGENTLEDGER_SKIP_INTEGRATION_TESTS` to `true` and they are reported as skipped instead of failing.
 - CI runs `run-tests.sh` on Linux and `run-tests.ps1` on Windows, each in Debug and Release. The Windows runners cannot start Linux containers, so the Windows jobs skip the integration tests and the Linux jobs run them. Debug treats compiler, analyzer and code style warnings as errors, so a new warning fails the pipeline.
-- CI also packs the libraries, which runs the package validation, and runs the crash demo of the README (`demo/crash-demo.ps1`) on Linux: the refund agent crashes after a payment, starts again, and the job fails unless the payment API holds exactly one charge.
+- CI also packs the libraries, which runs the package validation and compares their public API with the packages of the release that `AgentLedgerApiBaseline` in `Directory.Build.props` names, and runs the crash demo of the README (`demo/crash-demo.ps1`) on Linux: the refund agent crashes after a payment, starts again, and the job fails unless the payment API holds exactly one charge.
 
 ## Conventions
 - Name a test `Method_GivenCondition_ShouldOutcome`, or `Method_ShouldOutcome` when there is no condition. `When...` and `After...` are fine in the middle segment.
