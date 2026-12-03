@@ -659,6 +659,127 @@ public class WorkflowContextTests
         tool.Checks.ShouldHaveSingleItem();
     }
 
+    // A never-retried call cut off by a stopping host has no check; the resume must stop the run
+    // with an unknown outcome instead of charging again.
+    [Fact]
+    public async Task CallToolAsync_WhenTheHostStopsDuringANeverRetriedCall_ShouldStopTheRunOnResumeWithoutCallingAgain()
+    {
+        // Arrange
+        using var host = new CancellationTokenSource();
+        var tool = new FakePaymentTool(ToolPolicy.NeverRetried) { Failure = PaymentFailure.TimeOutAfterCharging, StopHostAfterCharging = host };
+        var workflow = CreatePaymentWorkflow(tool);
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.StartAsync(workflow, s_payment, host.Token));
+
+        // Act
+        var run = await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.OutcomeUnknown);
+        tool.Calls.ShouldHaveSingleItem();
+        tool.Checks.ShouldBeEmpty();
+    }
+
+    // The store can fail right after the check answered. The started record stays, so the resume
+    // must check again and reach the same answer, without a second call.
+    [Theory]
+    [InlineData(PaymentFailure.TimeOutAfterCharging, RunStatus.Completed)]
+    [InlineData(PaymentFailure.TimeOutBeforeCharging, RunStatus.Failed)]
+    public async Task CallToolAsync_WhenTheStoreFailsToRecordWhatTheCheckFound_ShouldCheckAgainOnResume(PaymentFailure failure, RunStatus expectedStatus)
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextCompletionOf(FakePaymentTool.ToolName);
+        var sut = new WorkflowRunner(journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+        var tool = new FakePaymentTool(ToolPolicy.Checkable) { Failure = failure };
+        var workflow = CreatePaymentWorkflow(tool);
+        await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, s_payment, TestToken));
+
+        // Act
+        var run = await sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(expectedStatus);
+        tool.Calls.ShouldHaveSingleItem();
+        tool.Checks.Count.ShouldBe(2);
+    }
+
+    // The store can fail after the step recorded its unknown outcome but before the run did; the
+    // resume must end the run with the recorded outcome instead of calling the tool.
+    [Fact]
+    public async Task CallToolAsync_GivenARecordedUnknownOutcomeOfARunningRun_ShouldStopTheRunOnResumeWithoutCalling()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextUpdateTo(RunStatus.OutcomeUnknown);
+        var sut = new WorkflowRunner(journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+        var tool = new FakePaymentTool(ToolPolicy.NeverRetried) { Failure = PaymentFailure.TimeOutAfterCharging };
+        var workflow = CreatePaymentWorkflow(tool);
+        await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, s_payment, TestToken));
+
+        // Act
+        var run = await sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.OutcomeUnknown);
+        tool.Calls.ShouldHaveSingleItem();
+    }
+
+    // A check with a bug that answers nothing cannot settle the call; the outcome stays unknown.
+    [Fact]
+    public async Task CallToolAsync_GivenACheckThatAnswersNothing_ShouldStopTheRunWithAnUnknownOutcome()
+    {
+        // Arrange
+        var tool = new FakePaymentTool(ToolPolicy.Checkable) { Failure = PaymentFailure.TimeOutAfterCharging, CheckAnswersNull = true };
+        var workflow = CreatePaymentWorkflow(tool);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, s_payment, TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.OutcomeUnknown);
+        tool.Checks.ShouldHaveSingleItem();
+    }
+
+    // A check budget without time would end every check before it starts; the mistake must surface
+    // before the first charge.
+    [Fact]
+    public async Task CallToolAsync_GivenACheckBudgetWithoutTime_ShouldThrowToolPolicyInvalidBeforeCalling()
+    {
+        // Arrange
+        var tool = new FakePaymentTool(ToolPolicy.Checkable with { CheckBudget = s_quickBudget with { AttemptTimeout = TimeSpan.Zero } });
+        var workflow = CreatePaymentWorkflow(tool);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, s_payment, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.ToolPolicyInvalid);
+        tool.Calls.ShouldBeEmpty();
+    }
+
+    // A rejection is certain even for a tool that is safe to retry; asking again would get the same
+    // answer.
+    [Fact]
+    public async Task CallToolAsync_GivenASafeToRetryToolThatIsRejected_ShouldFailWithoutRetrying()
+    {
+        // Arrange
+        var attempts = 0;
+        var tool = new DelegateTool<string, string>("look-up-order", ToolPolicy.SafeToRetry with { Budget = s_quickBudget }, (_, _, _) =>
+        {
+            attempts++;
+            throw new ToolRejectedException("The order does not exist.");
+        });
+        var workflow = new DelegateWorkflow<string, string>("looking-up", (context, input, token) => context.CallToolAsync(tool, input, token));
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, "order-1", TestToken);
+
+        // Assert
+        var run = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldNotBeNull().Type.ShouldBe(typeof(ToolRejectedException).FullName);
+        attempts.ShouldBe(1);
+    }
+
     // A read that fails for a moment should not fail the run; the budget gives it more attempts,
     // with the same idempotency key and a growing attempt number.
     [Fact]
@@ -859,6 +980,23 @@ public class WorkflowContextTests
         // Assert
         (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(expectedStatus);
         chatClient.Requests.ShouldBe(expectedRequests);
+    }
+
+    // A budget without an attempt cannot be applied; the mistake must surface before the model is
+    // asked.
+    [Fact]
+    public async Task CallModelAsync_GivenABudgetWithoutAttempts_ShouldThrowToolPolicyInvalid()
+    {
+        // Arrange
+        var chatClient = new FakeChatClient().Answer("Refund approved.");
+        var workflow = new DelegateWorkflow<string, string>("asking", async (context, input, token) =>
+            (await context.CallModelAsync("ask", chatClient, [new ChatMessage(ChatRole.User, input)], budget: s_quickBudget with { MaxAttempts = 0 }, cancellationToken: token)).Text);
+        _catalog.Add(workflow);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, "Refund order-1?", TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.ToolPolicyInvalid);
+        chatClient.Requests.ShouldBe(0);
     }
 
     // A client that invokes functions would run the tools of the model inside one step, and again
