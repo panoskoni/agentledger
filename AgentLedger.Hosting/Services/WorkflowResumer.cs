@@ -37,10 +37,15 @@ internal sealed class WorkflowResumer(
                 var freeSlots = Math.Min(slots.CurrentCount, options.MaxRunsPerPoll);
                 if (freeSlots > 0)
                 {
-                    var leases = await journal.ClaimRunsAsync(runner.Owner, timeProvider.GetUtcNow(), runner.LeaseDuration, freeSlots, stoppingToken);
+                    // Neither the claim nor the slots take the stopping token: a claim cancelled
+                    // after its update committed, or a loop left halfway, would hold leases that
+                    // nothing releases until they expire. Every claimed lease reaches ResumeAsync,
+                    // which gives it back at once when the host is stopping.
+                    var leases = await journal.ClaimRunsAsync(runner.Owner, timeProvider.GetUtcNow(), runner.LeaseDuration, freeSlots, CancellationToken.None);
                     foreach (var lease in leases)
                     {
-                        await slots.WaitAsync(stoppingToken);
+                        // Never waits: the claim took at most as many runs as there are free slots.
+                        await slots.WaitAsync(CancellationToken.None);
                         resumes.Add(ResumeAsync(lease, slots, stoppingToken));
                     }
                 }

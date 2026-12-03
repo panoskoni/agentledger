@@ -18,6 +18,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     private string? _failingCompletionName;
     private RunStatus? _failingRunStatus;
     private Exception? _renewalFailure;
+    private Action? _afterNextClaim;
 
     /// <summary>
     /// Completes with the result of the first renewal of a lease, so a test can wait for a
@@ -57,6 +58,15 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     public void FailNextRenewalWith(Exception exception)
     {
         _renewalFailure = exception;
+    }
+
+    /// <summary>
+    /// Runs the action once the next claim of a resumer took its runs, before the resumer gets
+    /// them, for example to stop the host at that moment.
+    /// </summary>
+    public void AfterNextClaim(Action action)
+    {
+        _afterNextClaim = action;
     }
 
     public Task CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
@@ -112,9 +122,17 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
         return inner.TryClaimRunAsync(runId, owner, now, duration, cancellationToken);
     }
 
-    public Task<IReadOnlyList<RunLease>> ClaimRunsAsync(string owner, DateTimeOffset now, TimeSpan duration, int maxCount, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<RunLease>> ClaimRunsAsync(string owner, DateTimeOffset now, TimeSpan duration, int maxCount, CancellationToken cancellationToken = default)
     {
-        return inner.ClaimRunsAsync(owner, now, duration, maxCount, cancellationToken);
+        var leases = await inner.ClaimRunsAsync(owner, now, duration, maxCount, cancellationToken);
+        if (leases.Count > 0 && Interlocked.Exchange(ref _afterNextClaim, null) is { } action)
+        {
+            // Off the caller's thread, so a host that starts the resumer has returned from its start.
+            await Task.Yield();
+            action();
+        }
+
+        return leases;
     }
 
     public async Task<RunLease?> RenewLeaseAsync(RunLease lease, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken = default)

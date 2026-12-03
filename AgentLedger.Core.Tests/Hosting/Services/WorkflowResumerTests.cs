@@ -2,6 +2,7 @@ using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Models;
 using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Workflows;
+using AgentLedger.Core.Stores;
 using AgentLedger.Hosting.Extensions;
 using AgentLedger.Hosting.Options;
 using Microsoft.Extensions.DependencyInjection;
@@ -122,9 +123,46 @@ public class WorkflowResumerTests
 
     #endregion
 
-    private ServiceProvider CreateProvider()
+    #region StopAsync
+
+    // A host that stops right after a claim must give the claimed runs back, or no other host could
+    // take them over until their leases expired.
+    [Fact]
+    public async Task StopAsync_RightAfterAClaim_ShouldReleaseTheClaimedRuns()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(new InMemoryJournalStore());
+        await using var provider = CreateProvider(journal);
+        var runner = provider.GetRequiredService<IWorkflowRunner>();
+        var runId = await runner.EnqueueAsync(provider.GetRequiredService<CountingWorkflow>(), 3, TestToken);
+        var resumer = provider.GetServices<IHostedService>().OfType<BackgroundService>().Single();
+        var stopping = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        journal.AfterNextClaim(() =>
+        {
+            SpinWait.SpinUntil(() => resumer.ExecuteTask is not null, TimeSpan.FromSeconds(10));
+            stopping.SetResult(resumer.StopAsync(TestToken));
+        });
+
+        // Act
+        await resumer.StartAsync(TestToken);
+        await (await stopping.Task.WaitAsync(TimeSpan.FromSeconds(10), TestToken)).WaitAsync(TimeSpan.FromSeconds(10), TestToken);
+
+        // Assert
+        (await runner.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await journal.TryClaimRunAsync(runId, "another-host", _timeProvider.GetUtcNow(), TimeSpan.FromSeconds(30), TestToken)).ShouldNotBeNull();
+    }
+
+    #endregion
+
+    private ServiceProvider CreateProvider(IJournalStore? journal = null)
     {
         var services = new ServiceCollection();
+        if (journal is not null)
+        {
+            // Registered first, so AddAgentLedger keeps it instead of its in-memory store.
+            services.AddSingleton(journal);
+        }
+
         services.AddSingleton<TimeProvider>(_timeProvider);
         services.AddSingleton(_counter);
         services.AddSingleton(CrashPlan.Never);
