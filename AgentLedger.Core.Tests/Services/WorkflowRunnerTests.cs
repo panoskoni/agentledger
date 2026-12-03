@@ -1,0 +1,229 @@
+using AgentLedger.Common.Abstractions;
+using AgentLedger.Common.Constants;
+using AgentLedger.Common.Exceptions;
+using AgentLedger.Common.Models;
+using AgentLedger.CommonTests.Fakes;
+using AgentLedger.CommonTests.Workflows;
+using AgentLedger.Core.Services;
+using AgentLedger.Core.Stores;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
+
+namespace AgentLedger.Core.Tests.Services;
+
+public class WorkflowRunnerTests
+{
+    private const int StepCount = 5;
+
+    private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+
+    private readonly InMemoryJournalStore _journal = new();
+    private readonly FakeTimeProvider _timeProvider = new(s_startTime);
+    private readonly StepCounter _counter = new();
+    private readonly DictionaryWorkflowCatalog _catalog = new();
+
+    // Every call passes the test's token, so a cancelled test run stops quickly.
+    private static CancellationToken TestToken => TestContext.Current.CancellationToken;
+
+    #region StartAsync
+
+    // The basic promise: a workflow that finishes leaves a completed run with its output.
+    [Fact]
+    public async Task StartAsync_GivenAWorkflowThatFinishes_ShouldStoreTheCompletedRunWithItsOutput()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, StepCount, TestToken);
+
+        // Assert
+        var run = (await sut.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("15");
+        run.WorkflowName.ShouldBe(CountingWorkflow.WorkflowName);
+        (await _journal.GetStepsAsync(runId, TestToken)).Count.ShouldBe(StepCount);
+    }
+
+    // A failing workflow is a normal outcome: the caller gets the run id, and the run and the
+    // failing step both carry the error.
+    [Fact]
+    public async Task StartAsync_GivenAStepThatThrows_ShouldStoreTheFailedRunAndStep()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<int, int>("failing", async (context, _, token) =>
+            await context.StepAsync<int>("charge", _ => throw new InvalidOperationException("The card was declined."), token));
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, 1, TestToken);
+
+        // Assert
+        var run = (await sut.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldBe(new RecordedError(typeof(InvalidOperationException).FullName!, "The card was declined."));
+        var step = (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem();
+        step.Status.ShouldBe(StepStatus.Failed);
+    }
+
+    // A host that stops must leave the run resumable, not failed, with the finished steps recorded.
+    [Fact]
+    public async Task StartAsync_WhenTheHostStops_ShouldLeaveTheRunRunning()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 2);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        var sut = CreateRunner();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(() => sut.StartAsync(workflow, StepCount, crashPlan.HostStopping));
+
+        // Assert
+        (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Count.ShouldBe(2);
+    }
+
+    #endregion
+
+    #region ResumeAsync
+
+    // The core promise of the library: wherever the host stops between two steps, the resumed run
+    // finishes with the right output, and the body of every step ran exactly once.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task ResumeAsync_GivenAStopBeforeAnyStep_ShouldRunEveryStepExactlyOnce(int crashBeforeStep)
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("15");
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // Resuming a finished run must not run anything again.
+    [Fact]
+    public async Task ResumeAsync_GivenACompletedRun_ShouldReturnItWithoutRunningAnyStep()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.StartAsync(workflow, StepCount, TestToken);
+
+        // Act
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // An unknown id is a caller mistake and must say so, instead of looking like an empty run.
+    [Fact]
+    public async Task ResumeAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
+    {
+        // Arrange
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeAsync(Guid.CreateVersion7(), TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunNotFound);
+    }
+
+    // A host that forgot to register a workflow must learn it from the code, and the run must stay
+    // resumable for a host that has the registration.
+    [Fact]
+    public async Task ResumeAsync_GivenAnUnregisteredWorkflow_ShouldThrowWorkflowNotRegistered()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 1);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        var emptyCatalog = Substitute.For<IWorkflowCatalog>();
+        var sut = new WorkflowRunner(_journal, emptyCatalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeAsync(workflow.LastRunId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
+        emptyCatalog.Received(1).FindWorkflow(Arg.Is<string>(name => name == CountingWorkflow.WorkflowName));
+        (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // Code that changed while a run was unfinished must not be replayed against the old journal.
+    [Fact]
+    public async Task ResumeAsync_WhenTheCodeRenamedAStep_ShouldThrowJournalMismatchAndKeepTheRunRunning()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 2);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, async (context, _, token) =>
+            await context.StepAsync("renamed-step", _ => Task.FromResult(1), token)));
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(workflow.LastRunId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalMismatch);
+        (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // Code that dropped steps would finish without replaying part of the journal; that is a
+    // mismatch as well.
+    [Fact]
+    public async Task ResumeAsync_WhenTheCodeDroppedSteps_ShouldThrowJournalMismatch()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 3);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, async (context, _, token) =>
+            await context.StepAsync("step-0", _ => Task.FromResult(1), token)));
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(workflow.LastRunId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalMismatch);
+    }
+
+    // A host can stop after a step failed and before the run was marked failed; the resume must
+    // fail the run with the recorded error instead of running the step again.
+    [Fact]
+    public async Task ResumeAsync_GivenARecordedFailedStep_ShouldFailTheRunWithTheRecordedError()
+    {
+        // Arrange
+        var runId = Guid.CreateVersion7(s_startTime);
+        var recordedError = new RecordedError("Example.PaymentDeclinedException", "The card was declined.");
+        await _journal.CreateRunAsync(new WorkflowRun(runId, "charging", "1", RunStatus.Running, OutputJson: null, Error: null, s_startTime, s_startTime), TestToken);
+        await _journal.AppendStepAsync(new StepRecord(runId, 0, "charge", StepStatus.Failed, ResultJson: null, recordedError, s_startTime, s_startTime), TestToken);
+        var calls = 0;
+        _catalog.Add(new DelegateWorkflow<int, int>("charging", async (context, _, token) =>
+            await context.StepAsync("charge", _ => Task.FromResult(++calls), token)));
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldBe(recordedError);
+        calls.ShouldBe(0);
+    }
+
+    #endregion
+
+    private WorkflowRunner CreateRunner()
+    {
+        return new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+    }
+}

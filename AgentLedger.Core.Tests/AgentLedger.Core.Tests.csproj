@@ -8,13 +8,16 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.1" />
+    <PackageReference Include="NSubstitute" Version="6.2.0" />
     <PackageReference Include="Shouldly" Version="4.3.0" />
     <PackageReference Include="xunit.v3" Version="4.0.3" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\AgentLedger.Common\AgentLedger.Common.csproj" />
+    <ProjectReference Include="..\AgentLedger.CommonTests\AgentLedger.CommonTests.csproj" />
     <ProjectReference Include="..\AgentLedger.Core\AgentLedger.Core.csproj" />
     <ProjectReference Include="..\AgentLedger.Hosting\AgentLedger.Hosting.csproj" />
   </ItemGroup>
