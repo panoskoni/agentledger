@@ -274,9 +274,88 @@ public sealed class RunTelemetryTests : IDisposable
         resumes.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags["agentledger.resume.trigger"].ShouldBe("caller");
     }
 
+    // A host can crash before the first step of a run; the next execution recovers the run, so it
+    // is a resume, although it replays nothing.
+    [Fact]
+    public async Task ResumeAsync_AfterAStopBeforeTheFirstStep_ShouldCountAResume()
+    {
+        // Arrange
+        using var resumes = new MetricCollector<long>(_metrics.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.run.resumes");
+        using var crashPlan = new CrashPlan(crashBeforeStep: 0);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.StartAsync(workflow, 2, crashPlan.HostStopping));
+        using var trace = _spans.StartTrace();
+
+        // Act
+        await _sut.ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        var runSpan = _spans.SpansOf(trace.TraceId).Single(span => span.DisplayName == $"invoke_workflow {CountingWorkflow.WorkflowName}");
+        runSpan.GetTagItem("agentledger.run.resumed").ShouldBe(true);
+        runSpan.GetTagItem("agentledger.steps.replayed").ShouldBe(0);
+        resumes.GetMeasurementSnapshot().ShouldHaveSingleItem().Value.ShouldBe(1);
+    }
+
+    // A lost lease must read the same in the trace however the execution began; on a resumed run
+    // the heartbeat finds it and the span must name it, not report a host that stopped.
+    [Fact]
+    public async Task ResumeAsync_WhenTheHeartbeatFindsTheLeaseTakenOver_ShouldRecordTheLostLease()
+    {
+        // Arrange
+        using var leasesLost = new MetricCollector<long>(_metrics.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.lease.lost");
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workflow = new DelegateWorkflow<int, int>(WorkflowName, async (context, _, token) =>
+            await context.StepAsync("wait-for-the-model", async stepToken =>
+            {
+                stepEntered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, stepToken);
+                return 1;
+            }, token));
+        _catalog.Add(workflow);
+        var runId = await _sut.EnqueueAsync(workflow, 1, TestToken);
+        using var trace = _spans.StartTrace();
+        var resume = _sut.ResumeAsync(runId, TestToken);
+        await stepEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+        await _journal.TryClaimRunAsync(runId, "another-host", s_startTime.AddMinutes(5), s_runnerOptions.LeaseDuration, TestToken);
+
+        // Act
+        _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => resume.WaitAsync(TimeSpan.FromSeconds(30), TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        var runSpan = _spans.SpansOf(trace.TraceId).Single(span => span.DisplayName == $"invoke_workflow {WorkflowName}");
+        runSpan.GetTagItem("agentledger.run.outcome").ShouldBe("Error");
+        runSpan.GetTagItem("error.type").ShouldBe(ErrorCodes.LeaseLost);
+        runSpan.Status.ShouldBe(ActivityStatusCode.Error);
+        leasesLost.GetMeasurementSnapshot().ShouldHaveSingleItem().Value.ShouldBe(1);
+    }
+
     #endregion
 
     #region EnqueueAsync
+
+    // The first execution of an enqueued run is not a resume, or every enqueued run would look like
+    // a recovery and hide the runs that were really recovered.
+    [Fact]
+    public async Task EnqueueAsync_WhenTheRunFirstExecutes_ShouldNotCountAResume()
+    {
+        // Arrange
+        using var resumes = new MetricCollector<long>(_metrics.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.run.resumes");
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var runId = await _sut.EnqueueAsync(workflow, 2, TestToken);
+        using var trace = _spans.StartTrace();
+
+        // Act
+        await _sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        var runSpan = _spans.SpansOf(trace.TraceId).Single(span => span.DisplayName == $"invoke_workflow {CountingWorkflow.WorkflowName}");
+        runSpan.GetTagItem("agentledger.run.resumed").ShouldBe(false);
+        resumes.GetMeasurementSnapshot().ShouldBeEmpty();
+    }
 
     // An enqueued run executes later on whichever host claims it; it must store the trace of the
     // request that enqueued it, so that execution links back to the request.

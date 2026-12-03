@@ -93,7 +93,7 @@ internal sealed class RunTelemetry
             unit: "s",
             description: "How long a step that was executed took, retries included; a replayed step is not measured.",
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = s_stepBuckets });
-        _runResumes = meter.CreateCounter<long>("agentledger.run.resumes", unit: "{resume}", description: "The executions of runs that were resumed.");
+        _runResumes = meter.CreateCounter<long>("agentledger.run.resumes", unit: "{resume}", description: "The executions of runs that an earlier execution had started: after a crash, a decision, a settlement or for an expiry; the first execution of an enqueued run is not one.");
         _leasesLost = meter.CreateCounter<long>("agentledger.lease.lost", unit: "{lease}", description: "The leases a runner lost while it executed a run.");
         _unknownOutcomes = meter.CreateCounter<long>("agentledger.tool.outcome_unknown", unit: "{call}", description: "The tool calls whose outcome stayed unknown, each waiting for a person to settle it.");
     }

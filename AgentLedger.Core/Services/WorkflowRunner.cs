@@ -436,10 +436,12 @@ public class WorkflowRunner : IWorkflowRunner
     // The trigger says who resumes the run, a caller or the resumer, for the metrics.
     private Task<WorkflowRun> ResumeUnderLeaseAsync(RunLease lease, string trigger, CancellationToken cancellationToken)
     {
-        return RunUnderLeaseAsync(lease, token => ExecuteStoredRunAsync(lease, trigger, token), cancellationToken);
+        return RunUnderLeaseAsync(lease, token => ExecuteStoredRunAsync(lease, trigger, token, hostStopping: cancellationToken), cancellationToken);
     }
 
-    private async Task<WorkflowRun> ExecuteStoredRunAsync(RunLease lease, string trigger, CancellationToken cancellationToken)
+    // The work token stops on a host that stops and on a lost lease; the token of the host tells the
+    // two apart, so a lost lease is recorded as one on the span of the execution.
+    private async Task<WorkflowRun> ExecuteStoredRunAsync(RunLease lease, string trigger, CancellationToken cancellationToken, CancellationToken hostStopping)
     {
         // Read again under the lease, because another host may have finished the run between the
         // first read and the claim.
@@ -453,13 +455,31 @@ public class WorkflowRunner : IWorkflowRunner
             return stored;
         }
 
-        using var activity = RunTelemetry.StartRun(stored, resumed: true);
-        _telemetry.CountResume(stored.WorkflowName, trigger);
+        // An enqueued run is stored with fencing token 0 and a started run with 1, and every claim
+        // raises the token, so a token above 1 means an earlier execution began: a resume, after a
+        // crash, a decision, a settlement or for an expiry. The first execution of an enqueued run
+        // is not one.
+        var resumed = lease.FencingToken > 1;
+        using var activity = RunTelemetry.StartRun(stored, resumed);
+        if (resumed)
+        {
+            _telemetry.CountResume(stored.WorkflowName, trigger);
+        }
 
-        return await TrackExecutionAsync(activity, stored.WorkflowName, () => ExecuteStoredRunAsync(stored, lease, activity, cancellationToken));
+        return await TrackExecutionAsync(activity, stored.WorkflowName, async () =>
+        {
+            try
+            {
+                return await ExecuteStoredRunAsync(stored, lease, resumed, activity, cancellationToken);
+            }
+            catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested && !hostStopping.IsCancellationRequested)
+            {
+                throw LeaseLostException(lease, exception);
+            }
+        });
     }
 
-    private async Task<WorkflowRun> ExecuteStoredRunAsync(WorkflowRun stored, RunLease lease, Activity? activity, CancellationToken cancellationToken)
+    private async Task<WorkflowRun> ExecuteStoredRunAsync(WorkflowRun stored, RunLease lease, bool resumed, Activity? activity, CancellationToken cancellationToken)
     {
         var run = stored;
         if (IsExpired(run))
@@ -491,11 +511,14 @@ public class WorkflowRunner : IWorkflowRunner
         var workflow = workflowScope.Workflow;
 
         var recordedSteps = await _journal.GetStepsAsync(run.RunId, cancellationToken);
-        _logger.LogInformation(
-            "Resuming run {RunId} of workflow {WorkflowName} after {StepCount} recorded steps.",
-            run.RunId,
-            run.WorkflowName,
-            recordedSteps.Count);
+        if (resumed)
+        {
+            _logger.LogInformation("Resuming run {RunId} of workflow {WorkflowName} after {StepCount} recorded steps.", run.RunId, run.WorkflowName, recordedSteps.Count);
+        }
+        else
+        {
+            _logger.LogInformation("Executing enqueued run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
+        }
 
         // The input and output types of the workflow are known only at run time here, so the typed
         // execution is entered through reflection, once per resume.
@@ -503,6 +526,14 @@ public class WorkflowRunner : IWorkflowRunner
         var resume = s_resumeTypedMethod.MakeGenericMethod(workflowInterface.GetGenericArguments());
 
         return await (Task<WorkflowRun>)resume.Invoke(this, [workflow, run, recordedSteps, lease.FencingToken, activity, cancellationToken])!;
+    }
+
+    private AgentLedgerException LeaseLostException(RunLease lease, Exception innerException)
+    {
+        return new AgentLedgerException(
+            ErrorCodes.LeaseLost,
+            $"The lease of {Owner} on run {lease.RunId} was lost: another host took it over, or it could not be renewed before it expired. The run goes on under the next host that claims it.",
+            innerException);
     }
 
     // Records how an execution of a run ended, also when it ended with an exception.
@@ -545,10 +576,7 @@ public class WorkflowRunner : IWorkflowRunner
         catch (OperationCanceledException exception) when (leaseLost.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             _telemetry.CountLeaseLost();
-            throw new AgentLedgerException(
-                ErrorCodes.LeaseLost,
-                $"The lease of {Owner} on run {lease.RunId} was lost: another host took it over, or it could not be renewed before it expired. The run goes on under the next host that claims it.",
-                exception);
+            throw LeaseLostException(lease, exception);
         }
         finally
         {
