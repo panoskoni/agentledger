@@ -70,6 +70,30 @@ public class ProjectDependenciesTests
 
     #endregion
 
+    #region AgentLedger.EntityFrameworkCore
+
+    // A store implements the contract only; it must not pull the engine or a host into the
+    // projects that reference it, nor ASP.NET Core.
+    [Fact]
+    public void EntityFrameworkCore_ShouldDependOnCommonButNotOnTheEngineOrAHost()
+    {
+        // Arrange
+        var dependencies = GetResolvedDependencies("AgentLedger.EntityFrameworkCore");
+
+        // Act
+        var forbiddenLibraries = dependencies.Libraries
+            .Where(name => name is "AgentLedger.Core" or "AgentLedger.Hosting"
+                || name.StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        dependencies.Libraries.ShouldContain("AgentLedger.Common");
+        forbiddenLibraries.ShouldBeEmpty();
+        dependencies.Frameworks.ShouldNotContain("Microsoft.AspNetCore.App");
+    }
+
+    #endregion
+
     #region AgentLedger.Hosting
 
     // The hosting project serves worker services as well as web hosts, so it must not depend on

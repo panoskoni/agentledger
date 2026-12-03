@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>AgentLedger.EntityFrameworkCore</PackageId>
+    <Description>The PostgreSQL journal store of AgentLedger, built on Entity Framework Core, with the migrations of its schema.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <!-- Only the dotnet-ef tool uses it, to create migrations, so it does not flow to the hosts that
+         reference this package. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentLedger.Common\AgentLedger.Common.csproj" />
+  </ItemGroup>
+
+</Project>
