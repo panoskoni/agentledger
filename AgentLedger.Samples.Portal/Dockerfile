@@ -2,7 +2,7 @@
 # the repository root, like the other samples:
 #   docker build -f AgentLedger.Samples.Portal/Dockerfile .
 
-FROM node:24-alpine AS client
+FROM node:24.23.0-alpine3.24 AS client
 WORKDIR /src/ClientApp
 
 # The package files first, so the npm ci layer is reused while only the app changes.
