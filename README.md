@@ -1,7 +1,7 @@
 # AgentLedger
 
 [![CI](https://github.com/panoskoni/agentledger/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/panoskoni/agentledger/actions/workflows/ci.yml)
-[![NuGet](https://img.shields.io/nuget/vpre/AgentLedger.Core.svg?label=nuget)](https://www.nuget.org/packages/AgentLedger.Core)
+[![Release](https://img.shields.io/github/v/release/panoskoni/agentledger?include_prereleases&label=release)](https://github.com/panoskoni/agentledger/releases)
 
 AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. Runs, steps, model calls, tools with their safety rules and retry budgets, approvals and the background resumer work with an in-memory store and a PostgreSQL store, where hosts that share one database never execute the same run. Runs and steps produce OpenTelemetry traces and metrics, and a refund agent sample shows it all with a crash demo: the host crashes right after it paid a refund, starts again, and does not pay it twice.
 
@@ -43,11 +43,38 @@ flowchart LR
 - PowerShell 5.1 or later, or Bash, for the test scripts; the crash demo script runs in PowerShell.
 
 ## Installation
-The packages are published to nuget.org from version 0.1.0 on. A release candidate such as `0.1.0-rc.1` is a prerelease, which `dotnet add package` installs only with `--prerelease`. The 0.x versions are previews: the API can change between minor versions.
+The packages are files of each [GitHub release](https://github.com/panoskoni/agentledger/releases) from version 0.1.0 on; they are not on nuget.org. A release candidate such as `0.1.0-rc.1` is a prerelease. The 0.x versions are previews: the API can change between minor versions.
+
+Download the `.nupkg` files of a release into a folder next to the solution, from the release page or with the GitHub CLI:
 
 ```powershell
-dotnet add package AgentLedger.Hosting
-dotnet add package AgentLedger.EntityFrameworkCore
+gh release download v0.1.0 --repo panoskoni/agentledger --pattern "*.nupkg" --dir packages/agentledger
+```
+
+A `nuget.config` beside the solution adds the folder as a package source. The mapping restores `AgentLedger.*` from that folder only, so another source can never hand out a package of the same name:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="agentledger" value="packages/agentledger" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="nuget.org">
+      <package pattern="*" />
+    </packageSource>
+    <packageSource key="agentledger">
+      <package pattern="AgentLedger.*" />
+    </packageSource>
+  </packageSourceMapping>
+</configuration>
+```
+
+```powershell
+dotnet add package AgentLedger.Hosting --version 0.1.0
+dotnet add package AgentLedger.EntityFrameworkCore --version 0.1.0
 ```
 
 `AgentLedger.Hosting` brings `AgentLedger.Core` and `AgentLedger.Common`; a project that only implements tools or a store references `AgentLedger.Common` alone.
