@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>AgentLedger.Common</PackageId>
+    <Description>The AgentLedger contract: abstractions, models, error codes and the library exception. Tool authors and store implementers reference only this package.</Description>
+  </PropertyGroup>
+
+</Project>
