@@ -40,7 +40,7 @@ The run completed after the restart with charge ch_<charge id>, and the payment 
 Traces: http://localhost:18888
 ```
 
-The Aspire dashboard on `http://localhost:18888` shows the resumed run, linked to the trace of the request that started it: two steps come from the journal, and the payment step looks the charge up with `GET charges` instead of paying again.
+The Aspire dashboard on `http://localhost:18888` shows the resumed run: two steps come from the journal, and the payment step looks the charge up with `GET charges` instead of paying again.
 
 ![The resumed run of the crash demo in the Aspire dashboard: the payment step checks the charge instead of paying again](docs/images/crash-demo-trace.jpg)
 
@@ -140,9 +140,9 @@ Done:
 - [#4](https://github.com/panoskoni/agentledger/issues/4) PostgreSQL store, background resumer and approvals
 - [#5](https://github.com/panoskoni/agentledger/issues/5) Tracing, the refund agent sample and release 0.1.0
 - [#17](https://github.com/panoskoni/agentledger/issues/17) A portal with sign-in over the refund workflows
+- [#19](https://github.com/panoskoni/agentledger/issues/19) Present the project to the people who evaluate it
 
 Next:
-- [#19](https://github.com/panoskoni/agentledger/issues/19) Present the project to the people who evaluate it
 - [#20](https://github.com/panoskoni/agentledger/issues/20) Harden run creation, leases and the public API for release 0.2.0
 - [#21](https://github.com/panoskoni/agentledger/issues/21) Complete the portal: settle unknown payments, test the BFF, generate the API types
 - Publishing to nuget.org (postponed, see [docs/DESIGN.md](docs/DESIGN.md#18-tracing-the-refund-agent-sample-and-release-010) section 18)
