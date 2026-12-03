@@ -30,7 +30,21 @@ public enum RunStatus
     /// step is stored on the run; a person settles the outcome.
     /// </summary>
     /// <remarks>
-    /// No API settles such a run yet; until one does, a resume returns the run as it is.
+    /// A person settles it with <c>IWorkflowRunner.SettleOutcomeAsync</c>, which sets the run
+    /// running again; until then, a resume returns the run as it is.
     /// </remarks>
-    OutcomeUnknown = 3
+    OutcomeUnknown = 3,
+
+    /// <summary>
+    /// The run waits for a person to approve or reject a step, until
+    /// <see cref="WorkflowRun.WaitUntil"/>. It is stored and holds no lease while it waits; a
+    /// decision sets it running again.
+    /// </summary>
+    Waiting = 4,
+
+    /// <summary>
+    /// The deadline of an approval passed without a decision, so the run ended without going on;
+    /// the error names the approval.
+    /// </summary>
+    Expired = 5
 }

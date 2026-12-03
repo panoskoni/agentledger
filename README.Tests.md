@@ -11,8 +11,8 @@ How the tests are organised, named and run.
 ## Test projects
 | Project | What it covers |
 |---------|----------------|
-| `AgentLedger.Core.Tests` | The runner, the step replay and the in-memory store: a stop at the start of every step of a run (`ResumeAsync_GivenAStopAtTheStartOfEachStep_ShouldRunEveryStepExactlyOnce`), a record lost between a step and the journal, a store that fails to write, a host that stops before or during a step, a caught step failure on both attempts and two callers for one run. The tool and model calls: a payment whose answer was lost is checked instead of charged again (`CallToolAsync_GivenAPaymentThatTimesOutAfterCharging_ShouldCheckInsteadOfChargingAgain`), a host or a store that fails in the middle of a charge, checks that cannot tell or keep failing, a call that hangs into its timeout, retry budgets, a replayed model response and the refusal of a client that invokes functions. Also the hosting registration with a scope per execution, the dependency rules between the projects (`ProjectDependenciesTests`) and the error code register (`ErrorCodesTests`). |
-| `AgentLedger.Core.IntegrationTests` | From #4: the PostgreSQL store and the background resumer against a real database in Testcontainers. |
+| `AgentLedger.Core.Tests` | The runner, the step replay and the in-memory store: a stop at the start of every step of a run (`ResumeAsync_GivenAStopAtTheStartOfEachStep_ShouldRunEveryStepExactlyOnce`), a record lost between a step and the journal, a store that fails to write, a host that stops before or during a step, a caught step failure on both attempts and two callers for one run. The tool and model calls: a payment whose answer was lost is checked instead of charged again (`CallToolAsync_GivenAPaymentThatTimesOutAfterCharging_ShouldCheckInsteadOfChargingAgain`), a host or a store that fails in the middle of a charge, checks that cannot tell or keep failing, a call that hangs into its timeout, retry budgets, a replayed model response and the refusal of a client that invokes functions. The leases: a heartbeat that keeps a long run, a lost lease that stops the run, and a second host refused while the first holds the run. Approvals that wait, are decided, rejected or expire, a late decision, and settlements of an unknown outcome. The background resumer, which executes enqueued runs, carries decided runs on and ends expired ones. Also the hosting registration with a scope per execution, the dependency rules between the projects (`ProjectDependenciesTests`) and the error code register (`ErrorCodesTests`). |
+| `AgentLedger.Core.IntegrationTests` | The PostgreSQL store against a real database in a container: the migrations, the fencing token that refuses the writes of a host whose lease was taken over, one claim among many concurrent ones, `FOR UPDATE SKIP LOCKED`, and JSON that comes back exactly from the text columns. Two hosts with their resumers on one database execute every step of 20 runs exactly once (`Resumers_OnTwoHostsSharingOneDatabase_ShouldExecuteEveryStepExactlyOnce`), and a host takes over the run of a host that died once its lease expired. Approvals and their expiry on the real store. |
 | `AgentLedger.CommonTests` | Shared helpers: `CountingWorkflow`, `DelegateWorkflow`, `CrashPlan` (stops the host at the start of a chosen step), `FaultyJournalStore` (fails a chosen write once, the way a database fails for a moment), `FakePaymentTool` (a payment API that charges every call and times out, hangs or rejects on demand, with a check by idempotency key), `DelegateTool`, `FakeChatClient` (answers from a script and counts the requests), `StepCounter` and `DictionaryWorkflowCatalog`. It contains no tests, so the scripts skip it. |
 
 The folders inside a test project mirror the folders of the project under test.
@@ -24,7 +24,7 @@ The folders inside a test project mirror the folders of the project under test.
 - **Microsoft.Extensions.AI** for `FunctionInvokingChatClient`, which the library itself does not reference; a test proves that a client built with it is refused.
 - **NSubstitute** for substitutes.
 - **Microsoft.Testing.Extensions.TrxReport and CodeCoverage** for the TRX report and the Cobertura coverage file of every test project.
-- **Testcontainers** for PostgreSQL in the integration tests, from #4.
+- **Testcontainers** for PostgreSQL in the integration tests. One container, on the pinned image `postgres:18.7-alpine`, serves the whole run, and every test gets a database of its own.
 
 ## Running the tests
 ```powershell
@@ -36,7 +36,8 @@ The folders inside a test project mirror the folders of the project under test.
 - The scripts fail when they find no test project, so a renamed folder cannot turn into a green run with zero tests.
 - Every test project writes a TRX report and a Cobertura coverage file to `TestResults/<project>`; CI uploads the folder of every job, also after a failure.
 - `dotnet test --solution AgentLedger.slnx` runs the same tests where the test executables are allowed to start.
-- CI runs `run-tests.sh` on Linux and `run-tests.ps1` on Windows, each in Debug and Release. Debug treats compiler, analyzer and code style warnings as errors, so a new warning fails the pipeline.
+- The integration tests need Docker with Linux containers. Where it is missing, set `AGENTLEDGER_SKIP_INTEGRATION_TESTS` to `true` and they are reported as skipped instead of failing.
+- CI runs `run-tests.sh` on Linux and `run-tests.ps1` on Windows, each in Debug and Release. The Windows runners cannot start Linux containers, so the Windows jobs skip the integration tests and the Linux jobs run them. Debug treats compiler, analyzer and code style warnings as errors, so a new warning fails the pipeline.
 
 ## Conventions
 - Name a test `Method_GivenCondition_ShouldOutcome`, or `Method_ShouldOutcome` when there is no condition. `When...` and `After...` are fine in the middle segment.

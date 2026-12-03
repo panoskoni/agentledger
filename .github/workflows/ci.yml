@@ -22,8 +22,9 @@ jobs:
   build-and-test:
     name: ${{ matrix.os }} / ${{ matrix.configuration }}
     runs-on: ${{ matrix.os }}
-    # The suite takes under a minute today. 15 minutes leaves room for the PostgreSQL integration
-    # tests from #4 and stops a hung run long before the default of 6 hours.
+    # The suite with the PostgreSQL integration tests takes a few minutes, most of it to pull and
+    # start the container. 15 minutes leaves room for a slow pull and stops a hung run long before
+    # the default of 6 hours.
     timeout-minutes: 15
 
     strategy:
@@ -55,9 +56,13 @@ jobs:
         if: runner.os == 'Linux'
         run: bash run-tests.sh ${{ matrix.configuration }}
 
+      # Windows runners cannot start the Linux container of PostgreSQL, so the integration tests are
+      # reported as skipped there; the Linux jobs run them.
       - name: Build and run the tests with run-tests.ps1
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          AGENTLEDGER_SKIP_INTEGRATION_TESTS: true
         run: ./run-tests.ps1 -Configuration ${{ matrix.configuration }}
 
       # Uploaded after a failure too, because the TRX report is where a failing test is explained.

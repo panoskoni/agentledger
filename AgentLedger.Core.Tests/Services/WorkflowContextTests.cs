@@ -244,14 +244,75 @@ public class WorkflowContextTests
     {
         // Arrange
         var runId = Guid.CreateVersion7(s_startTime);
-        await _journal.CreateRunAsync(new WorkflowRun(runId, "typed", "1", RunStatus.Running, OutputJson: null, Error: null, s_startTime, s_startTime), TestToken);
-        await _journal.AppendStepAsync(new StepRecord(runId, 0, "look-up-order", StepStatus.Completed, "\"ORDER-1\"", Error: null, s_startTime, s_startTime), TestToken);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "typed", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
+        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "look-up-order", Status = StepStatus.Completed, ResultJson = "\"ORDER-1\"", StartedAt = s_startTime, CompletedAt = s_startTime }, fencingToken: 0, TestToken);
         _catalog.Add(new DelegateWorkflow<int, int>("typed", async (context, _, token) =>
             await context.StepAsync("look-up-order", _ => Task.FromResult(42), token)));
 
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeAsync(runId, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+    }
+
+    #endregion
+
+    #region WaitForApprovalAsync
+
+    // A workflow that swallows the suspension would go on without a decision and pay a refund
+    // nobody approved; the run must still wait, and the next step must not run.
+    [Fact]
+    public async Task WaitForApprovalAsync_WhenTheWorkflowCatchesTheSuspension_ShouldStillLeaveTheRunWaiting()
+    {
+        // Arrange
+        var refundsPaid = 0;
+        var workflow = new DelegateWorkflow<int, int>("impatient-refund", async (context, _, token) =>
+        {
+            try
+            {
+                await context.WaitForApprovalAsync("approve-refund", "Refund 25 EUR for order-1.", TimeSpan.FromHours(1), token);
+            }
+            catch (WorkflowSuspendedException)
+            {
+                // Carries on as if the refund had been approved.
+            }
+
+            await context.StepAsync("pay-refund", _ =>
+            {
+                refundsPaid++;
+                return Task.CompletedTask;
+            }, token);
+
+            return refundsPaid;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, 1, TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Waiting);
+        refundsPaid.ShouldBe(0);
+    }
+
+    // A deadline of zero or less would expire before anybody could decide.
+    [Fact]
+    public async Task WaitForApprovalAsync_GivenNoTimeToDecide_ShouldFailTheRunWithArgumentOutOfRangeException()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<int, int>("rushed-refund", async (context, _, token) =>
+        {
+            await context.WaitForApprovalAsync("approve-refund", "Refund 25 EUR for order-1.", TimeSpan.Zero, token);
+            return 1;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, 1, TestToken);
+
+        // Assert
+        var run = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldNotBeNull().Type.ShouldBe(typeof(ArgumentOutOfRangeException).FullName);
     }
 
     #endregion

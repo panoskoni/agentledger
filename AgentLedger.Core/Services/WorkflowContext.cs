@@ -26,6 +26,7 @@ internal sealed class WorkflowContext(
     IJournalStore journal,
     TimeProvider timeProvider,
     ILogger logger,
+    long fencingToken,
     CancellationToken runCancellationToken) : IWorkflowContext
 {
     private const string ReservedPrefix = "agentledger:";
@@ -182,6 +183,38 @@ internal sealed class WorkflowContext(
         }
     }
 
+    /// <summary>
+    /// The approval this run waits for, if any. Once a step waits, the run waits, whatever the
+    /// workflow does with the exception.
+    /// </summary>
+    public WorkflowSuspendedException? Suspension { get; private set; }
+
+    /// <summary>
+    /// Throws the suspension of this run, so a workflow that caught it and returned still waits.
+    /// </summary>
+    public void ThrowIfSuspended()
+    {
+        if (Suspension is { } suspension)
+        {
+            throw new WorkflowSuspendedException(suspension.StepName, suspension.WaitUntil);
+        }
+    }
+
+    public Task<ApprovalDecision> WaitForApprovalAsync(string name, string request, TimeSpan expiresAfter, CancellationToken cancellationToken = default)
+    {
+        ValidateStepName(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(expiresAfter, TimeSpan.Zero);
+
+        return RunStepAsync(name, slot => slot.Recorded switch
+        {
+            // No decision yet: the run waits on, until the decision or the deadline.
+            { Status: StepStatus.Waiting, WaitUntil: { } waitUntil } => throw Suspend(slot.Name, waitUntil),
+            { } recorded => Task.FromResult(Replay<ApprovalDecision>(recorded)),
+            null => StartWaitingAsync(slot, request, expiresAfter)
+        });
+    }
+
     // A client that invokes functions would run the tool calls of the model inside one step, outside
     // the tool safety rules, and run them again whenever the step runs again. The type is looked up
     // by name, because AgentLedger references only the abstractions of Microsoft.Extensions.AI.
@@ -298,6 +331,7 @@ internal sealed class WorkflowContext(
             // A workflow that caught an unknown outcome must not go on with the next step, as if
             // the call had failed or succeeded; nobody knows which.
             ThrowIfAnOutcomeIsUnknown();
+            ThrowIfSuspended();
 
             var stepName = NextStepName(name);
             var sequence = _nextSequence++;
@@ -373,15 +407,15 @@ internal sealed class WorkflowContext(
             // instead of running the step again. CancellationToken.None, because the record must
             // be written even when the host is stopping.
             var error = RecordedError.From(exception);
-            var failed = new StepRecord(RunId, slot.Sequence, slot.Name, StepStatus.Failed, ResultJson: null, error, startedAt, timeProvider.GetUtcNow());
-            await JournalWriter.WriteAsync(() => journal.AppendStepAsync(failed, CancellationToken.None), $"the failure of step '{slot.Name}' of run {RunId}");
+            var failed = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Failed, Error = error, StartedAt = startedAt, CompletedAt = timeProvider.GetUtcNow() };
+            await JournalWriter.WriteAsync(() => journal.AppendStepAsync(failed, fencingToken, CancellationToken.None), $"the failure of step '{slot.Name}' of run {RunId}");
             throw new StepFailedException(slot.Name, error, exception);
         }
 
         // CancellationToken.None, because a step that finished must be recorded even when the host
         // is stopping; otherwise it would run again on resume.
-        var completed = new StepRecord(RunId, slot.Sequence, slot.Name, StepStatus.Completed, resultJson, Error: null, startedAt, timeProvider.GetUtcNow());
-        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(completed, CancellationToken.None), $"step '{slot.Name}' of run {RunId}");
+        var completed = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Completed, ResultJson = resultJson, StartedAt = startedAt, CompletedAt = timeProvider.GetUtcNow() };
+        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(completed, fencingToken, CancellationToken.None), $"step '{slot.Name}' of run {RunId}");
 
         return result;
     }
@@ -407,8 +441,8 @@ internal sealed class WorkflowContext(
         runCancellationToken.ThrowIfCancellationRequested();
 
         var startedAt = timeProvider.GetUtcNow();
-        var startedRecord = new StepRecord(RunId, slot.Sequence, slot.Name, StepStatus.Started, ResultJson: null, Error: null, startedAt, CompletedAt: null);
-        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(startedRecord, CancellationToken.None), $"the start of step '{slot.Name}' of run {RunId}");
+        var startedRecord = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Started, StartedAt = startedAt, OutputType = JournalSerializer.TypeName<TOutput>() };
+        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(startedRecord, fencingToken, CancellationToken.None), $"the start of step '{slot.Name}' of run {RunId}");
 
         using var stepCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellationToken, cancellationToken);
         TOutput output;
@@ -424,7 +458,7 @@ internal sealed class WorkflowContext(
             // The target answered that the call did nothing, so the failure is certain, even while
             // the host stops.
             var error = RecordedError.From(exception);
-            await CompleteAsync(slot, StepStatus.Failed, resultJson: null, error, startedAt);
+            await CompleteAsync<TOutput>(slot, StepStatus.Failed, resultJson: null, error, startedAt);
             throw new StepFailedException(slot.Name, error, exception);
         }
         catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
@@ -496,7 +530,7 @@ internal sealed class WorkflowContext(
                 // The workflow decides whether to call again, under another step name, because the
                 // first request could still be on its way to the target.
                 var notDone = callError with { Message = $"{callError.Message} The check found that the call did not take effect." };
-                await CompleteAsync(slot, StepStatus.Failed, resultJson: null, notDone, startedAt);
+                await CompleteAsync<TOutput>(slot, StepStatus.Failed, resultJson: null, notDone, startedAt);
                 throw new StepFailedException(slot.Name, notDone, callException);
             default:
                 var cannotTell = callError with { Message = $"{callError.Message} The check could not tell whether the call took effect." };
@@ -506,7 +540,7 @@ internal sealed class WorkflowContext(
 
     private async Task<TOutput> StopWithUnknownOutcomeAsync<TOutput>(StepSlot slot, RecordedError error, DateTimeOffset startedAt, Exception? exception)
     {
-        await CompleteAsync(slot, StepStatus.OutcomeUnknown, resultJson: null, error, startedAt);
+        await CompleteAsync<TOutput>(slot, StepStatus.OutcomeUnknown, resultJson: null, error, startedAt);
         throw RememberUnknownOutcome(new ToolOutcomeUnknownException(slot.Name, error, exception));
     }
 
@@ -531,19 +565,31 @@ internal sealed class WorkflowContext(
             return await StopWithUnknownOutcomeAsync<TOutput>(slot, error, startedAt, exception);
         }
 
-        await CompleteAsync(slot, StepStatus.Completed, outputJson, error: null, startedAt);
+        await CompleteAsync<TOutput>(slot, StepStatus.Completed, outputJson, error: null, startedAt);
 
         return recordedOutput;
     }
 
     // CancellationToken.None, because the outcome of a call must be recorded even when the host is
     // stopping. A store that fails here leaves the started record, so the resume settles the
-    // outcome by the rules of the tool.
-    private Task CompleteAsync(StepSlot slot, StepStatus status, string? resultJson, RecordedError? error, DateTimeOffset startedAt)
+    // outcome by the rules of the tool. The outcome keeps the output type of the started record, so
+    // a settlement of an unknown outcome can be checked against it.
+    private Task CompleteAsync<TOutput>(StepSlot slot, StepStatus status, string? resultJson, RecordedError? error, DateTimeOffset startedAt)
     {
-        var step = new StepRecord(RunId, slot.Sequence, slot.Name, status, resultJson, error, startedAt, timeProvider.GetUtcNow());
+        var step = new StepRecord
+        {
+            RunId = RunId,
+            Sequence = slot.Sequence,
+            Name = slot.Name,
+            Status = status,
+            ResultJson = resultJson,
+            Error = error,
+            StartedAt = startedAt,
+            CompletedAt = timeProvider.GetUtcNow(),
+            OutputType = JournalSerializer.TypeName<TOutput>()
+        };
 
-        return JournalWriter.WriteAsync(() => journal.CompleteStepAsync(step, CancellationToken.None), $"the outcome of step '{slot.Name}' of run {RunId}");
+        return JournalWriter.WriteAsync(() => journal.CompleteStepAsync(step, fencingToken, CancellationToken.None), $"the outcome of step '{slot.Name}' of run {RunId}");
     }
 
     private TResult Replay<TResult>(StepRecord recorded, JsonSerializerOptions? jsonOptions = null)
@@ -559,6 +605,36 @@ internal sealed class WorkflowContext(
                 ErrorCodes.UnexpectedStepState,
                 $"Step '{recorded.Name}' of run {RunId} is {recorded.Status} in the journal, but the code calls it as a step that writes no started record.")
         };
+    }
+
+    // The step goes into the journal with the request and the deadline, and the run stops until a
+    // person decides; the deadline is recorded now, so it does not move on a resume.
+    private async Task<ApprovalDecision> StartWaitingAsync(StepSlot slot, string request, TimeSpan expiresAfter)
+    {
+        runCancellationToken.ThrowIfCancellationRequested();
+
+        var now = timeProvider.GetUtcNow();
+        var waiting = new StepRecord
+        {
+            RunId = RunId,
+            Sequence = slot.Sequence,
+            Name = slot.Name,
+            Status = StepStatus.Waiting,
+            Request = request,
+            StartedAt = now,
+            WaitUntil = now + expiresAfter
+        };
+        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(waiting, fencingToken, CancellationToken.None), $"the approval '{slot.Name}' of run {RunId}");
+
+        throw Suspend(slot.Name, now + expiresAfter);
+    }
+
+    private WorkflowSuspendedException Suspend(string stepName, DateTimeOffset waitUntil)
+    {
+        var suspension = new WorkflowSuspendedException(stepName, waitUntil);
+        Suspension ??= suspension;
+
+        return suspension;
     }
 
     private ToolOutcomeUnknownException RememberUnknownOutcome(ToolOutcomeUnknownException exception)

@@ -1,12 +1,15 @@
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Core.Helpers;
+using AgentLedger.Core.Options;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
 using AgentLedger.Hosting.Models;
+using AgentLedger.Hosting.Options;
 using AgentLedger.Hosting.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace AgentLedger.Hosting.Extensions;
 
@@ -30,6 +33,9 @@ public static class ServiceCollectionExtensions
     ///   the in-memory store loses every run when the process ends.
     /// - Logging comes from the host when it registers it, as a generic host and a web host do;
     ///   without it the runner logs nothing.
+    /// - The runner uses a <see cref="WorkflowRunnerOptions"/> the host registered, or the defaults.
+    /// - A generic host checks the names of the registered workflows when it starts, so a
+    ///   duplicated name fails the start with <c>AGLC0101-03</c>.
     /// </remarks>
     /// <param name="services">The host's service collection.</param>
     /// <returns>The same service collection, so calls can be chained.</returns>
@@ -40,7 +46,37 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IJournalStore, InMemoryJournalStore>();
         services.TryAddSingleton<IWorkflowCatalog, ServiceProviderWorkflowCatalog>();
-        services.TryAddSingleton<IWorkflowRunner, WorkflowRunner>();
+        services.TryAddSingleton<WorkflowRunner>();
+        services.TryAddSingleton<IWorkflowRunner>(provider => provider.GetRequiredService<WorkflowRunner>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, WorkflowCatalogValidator>());
+
+        return services;
+    }
+
+    /// <summary>
+    /// Adds the background resumer, which picks up the runs that need a host on a timer: runs whose
+    /// host crashed, enqueued, decided or settled runs, and waiting runs whose deadline passed.
+    /// </summary>
+    /// <remarks>
+    /// - The resumer needs <see cref="AddAgentLedger"/> and a generic host or a web host, which
+    ///   starts and stops it.
+    /// - With the in-memory store it resumes only the runs of this process; with the PostgreSQL
+    ///   store every host that shares the database can take over the runs of a host that crashed.
+    /// </remarks>
+    /// <param name="services">The host's service collection.</param>
+    /// <param name="options">How often the resumer looks and how many runs it executes at once; <c>null</c> for the defaults.</param>
+    /// <returns>The same service collection, so calls can be chained.</returns>
+    public static IServiceCollection AddAgentLedgerResumer(this IServiceCollection services, ResumerOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        var resumerOptions = options ?? new ResumerOptions();
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(resumerOptions.PollInterval, TimeSpan.Zero, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThan(resumerOptions.MaxRunsPerPoll, 1, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfLessThan(resumerOptions.MaxConcurrentRuns, 1, nameof(options));
+
+        services.TryAddSingleton(resumerOptions);
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, WorkflowResumer>());
 
         return services;
     }

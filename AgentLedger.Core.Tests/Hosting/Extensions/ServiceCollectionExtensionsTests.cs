@@ -9,6 +9,7 @@ using AgentLedger.Core.Stores;
 using AgentLedger.Hosting.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 
@@ -210,8 +211,8 @@ public class ServiceCollectionExtensionsTests
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
         var runId = Guid.CreateVersion7(s_startTime);
         await provider.GetRequiredService<IJournalStore>().CreateRunAsync(
-            new WorkflowRun(runId, ScopedWorkflow.WorkflowName, "1", RunStatus.Running, OutputJson: null, Error: null, s_startTime, s_startTime),
-            TestToken);
+            new WorkflowRun { RunId = runId, WorkflowName = ScopedWorkflow.WorkflowName, InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime },
+            cancellationToken: TestToken);
 
         // Act
         var run = await provider.GetRequiredService<IWorkflowRunner>().ResumeAsync(runId, TestToken);
@@ -246,6 +247,25 @@ public class ServiceCollectionExtensionsTests
         // Act & Assert
         var exception = Should.Throw<AgentLedgerException>(() => services.AddAgentLedgerWorkflow<DoubleWorkflow>());
         exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowTypeInvalid);
+    }
+
+    // A duplicated name must stop the host from starting, not surface at the first resume, which
+    // could be hours later.
+    [Fact]
+    public async Task AddAgentLedger_GivenTwoWorkflowsWithOneName_ShouldFailTheHostStart()
+    {
+        // Arrange
+        var services = new ServiceCollection().AddAgentLedger();
+        services.AddSingleton(new StepCounter());
+        services.AddSingleton(CrashPlan.Never);
+        services.AddAgentLedgerWorkflow<CountingWorkflow>();
+        services.AddAgentLedgerWorkflow<SecondCountingWorkflow>();
+        await using var provider = services.BuildServiceProvider();
+        var validator = provider.GetServices<IHostedService>().ShouldHaveSingleItem();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => validator.StartAsync(TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNameDuplicated);
     }
 
     // Two workflows under one name would make every resume a guess.

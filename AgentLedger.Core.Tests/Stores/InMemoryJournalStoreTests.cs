@@ -8,14 +8,185 @@ namespace AgentLedger.Core.Tests.Stores;
 public class InMemoryJournalStoreTests
 {
     private static readonly Guid s_runId = Guid.Parse("019c0a00-0000-7000-8000-000000000001");
+    private static readonly Guid s_secondRunId = Guid.Parse("019c0a00-0000-7000-8000-000000000002");
+    private static readonly Guid s_thirdRunId = Guid.Parse("019c0a00-0000-7000-8000-000000000003");
     private static readonly DateTimeOffset s_startedAt = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan s_leaseDuration = TimeSpan.FromSeconds(30);
 
     private readonly InMemoryJournalStore _sut = new();
 
     // Every call passes the test's token, so a cancelled test run stops quickly.
     private static CancellationToken TestToken => TestContext.Current.CancellationToken;
 
+    #region TryClaimRunAsync
+
+    // A run that nobody holds can be claimed, and the claim gets the next fencing token.
+    [Fact]
+    public async Task TryClaimRunAsync_GivenARunWithoutALease_ShouldClaimItWithTheNextFencingToken()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+
+        // Act
+        var lease = await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken);
+
+        // Assert
+        lease.ShouldNotBeNull().FencingToken.ShouldBe(1);
+        lease.ExpiresAt.ShouldBe(s_startedAt + s_leaseDuration);
+    }
+
+    // A live lease keeps every other host away, or two hosts would execute the run at once.
+    [Fact]
+    public async Task TryClaimRunAsync_GivenALiveLease_ShouldReturnNull()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken);
+
+        // Act
+        var lease = await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(29), s_leaseDuration, TestToken);
+
+        // Assert
+        lease.ShouldBeNull();
+    }
+
+    // A host that crashed never releases its lease; once it expired, another host must be able to
+    // take the run over, with a higher token.
+    [Fact]
+    public async Task TryClaimRunAsync_GivenAnExpiredLease_ShouldClaimItWithAHigherFencingToken()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken);
+
+        // Act
+        var lease = await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(31), s_leaseDuration, TestToken);
+
+        // Assert
+        lease.ShouldNotBeNull().FencingToken.ShouldBe(2);
+        lease.Owner.ShouldBe("host-b");
+    }
+
+    #endregion
+
+    #region ClaimRunsAsync
+
+    // A waiting run needs a host only once its deadline passed, to end it as expired; before that,
+    // a resumer has nothing to do with it.
+    [Fact]
+    public async Task ClaimRunsAsync_GivenAWaitingRun_ShouldClaimItOnlyAfterItsDeadline()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun() with { Status = RunStatus.Waiting, WaitUntil = s_startedAt.AddHours(1) }, cancellationToken: TestToken);
+
+        // Act
+        var beforeTheDeadline = await _sut.ClaimRunsAsync("host-a", s_startedAt.AddMinutes(59), s_leaseDuration, maxCount: 10, TestToken);
+        var afterTheDeadline = await _sut.ClaimRunsAsync("host-a", s_startedAt.AddHours(1), s_leaseDuration, maxCount: 10, TestToken);
+
+        // Assert
+        beforeTheDeadline.ShouldBeEmpty();
+        afterTheDeadline.ShouldHaveSingleItem().RunId.ShouldBe(s_runId);
+    }
+
+    // A resumer must get the running runs nobody holds, least recently updated first and no more than it asked for;
+    // a run under a live lease or a finished run is none of its business.
+    [Fact]
+    public async Task ClaimRunsAsync_ShouldClaimOnlyRunningRunsWithoutALiveLeaseUpToTheMaximum()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.CreateRunAsync(
+            CreateRun() with { RunId = s_secondRunId, UpdatedAt = s_startedAt.AddSeconds(1) },
+            new RunLease { RunId = s_secondRunId, Owner = "host-a", FencingToken = 1, ExpiresAt = s_startedAt.AddMinutes(1) },
+            TestToken);
+        await _sut.CreateRunAsync(CreateRun() with { RunId = s_thirdRunId, Status = RunStatus.Completed }, cancellationToken: TestToken);
+
+        // Act
+        var first = await _sut.ClaimRunsAsync("host-b", s_startedAt, s_leaseDuration, maxCount: 1, TestToken);
+        var second = await _sut.ClaimRunsAsync("host-b", s_startedAt, s_leaseDuration, maxCount: 10, TestToken);
+
+        // Assert
+        first.ShouldHaveSingleItem().RunId.ShouldBe(s_runId);
+        second.ShouldBeEmpty();
+    }
+
+    // A run that was claimed and given back, for example because it failed, must go behind the
+    // runs that were not claimed since, or a run that fails on every resume would take every claim.
+    [Fact]
+    public async Task ClaimRunsAsync_GivenARunClaimedBefore_ShouldClaimItAfterTheOthers()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.CreateRunAsync(CreateRun() with { RunId = s_secondRunId, UpdatedAt = s_startedAt.AddSeconds(1) }, cancellationToken: TestToken);
+        var firstClaim = (await _sut.ClaimRunsAsync("host-a", s_startedAt.AddSeconds(10), s_leaseDuration, maxCount: 1, TestToken)).ShouldHaveSingleItem();
+        await _sut.ReleaseLeaseAsync(firstClaim, TestToken);
+
+        // Act
+        var secondClaim = await _sut.ClaimRunsAsync("host-a", s_startedAt.AddSeconds(11), s_leaseDuration, maxCount: 1, TestToken);
+
+        // Assert
+        firstClaim.RunId.ShouldBe(s_runId);
+        secondClaim.ShouldHaveSingleItem().RunId.ShouldBe(s_secondRunId);
+        (await _sut.GetRunAsync(s_runId, TestToken)).ShouldNotBeNull().UpdatedAt.ShouldBe(s_startedAt.AddSeconds(10));
+    }
+
+    #endregion
+
+    #region RenewLeaseAsync
+
+    // A host whose lease was taken over must learn it at its next heartbeat, so it stops.
+    [Fact]
+    public async Task RenewLeaseAsync_GivenALeaseThatWasTakenOver_ShouldReturnNull()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        var lease = (await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken)).ShouldNotBeNull();
+        await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(31), s_leaseDuration, TestToken);
+
+        // Act
+        var renewed = await _sut.RenewLeaseAsync(lease, s_startedAt.AddSeconds(32), s_leaseDuration, TestToken);
+
+        // Assert
+        renewed.ShouldBeNull();
+    }
+
+    #endregion
+
+    #region ReleaseLeaseAsync
+
+    // A host that finished with a run gives it up at once, so nobody waits for the lease to expire.
+    [Fact]
+    public async Task ReleaseLeaseAsync_GivenTheCurrentLease_ShouldLetAnotherHostClaimAtOnce()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        var lease = (await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken)).ShouldNotBeNull();
+
+        // Act
+        await _sut.ReleaseLeaseAsync(lease, TestToken);
+
+        // Assert
+        (await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(1), s_leaseDuration, TestToken)).ShouldNotBeNull();
+    }
+
+    #endregion
+
     #region AppendStepAsync
+
+    // The heart of fencing: a host whose lease was taken over, for example after a long pause, must
+    // not write to the run any more, even if it does not know yet that it lost the lease.
+    [Fact]
+    public async Task AppendStepAsync_GivenAnOldFencingToken_ShouldThrowLeaseLost()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        var oldLease = (await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken)).ShouldNotBeNull();
+        await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(31), s_leaseDuration, TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), oldLease.FencingToken, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+    }
 
     // Two writers that both believe they own the run must not both record a step at one position;
     // the second one has to learn that it lost.
@@ -23,11 +194,11 @@ public class InMemoryJournalStoreTests
     public async Task AppendStepAsync_GivenATakenPosition_ShouldThrowStepPositionTaken()
     {
         // Arrange
-        await _sut.CreateRunAsync(CreateRun(), TestToken);
-        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), TestToken);
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), fencingToken: 0, TestToken);
 
         // Act & Assert
-        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.AppendStepAsync(CreateStep(sequence: 0, name: "other"), TestToken));
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.AppendStepAsync(CreateStep(sequence: 0, name: "other"), fencingToken: 0, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.StepPositionTaken);
     }
 
@@ -36,10 +207,10 @@ public class InMemoryJournalStoreTests
     public async Task AppendStepAsync_GivenAPositionAfterAGap_ShouldThrowStepOutOfOrder()
     {
         // Arrange
-        await _sut.CreateRunAsync(CreateRun(), TestToken);
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
 
         // Act & Assert
-        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.AppendStepAsync(CreateStep(sequence: 1, name: "second"), TestToken));
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.AppendStepAsync(CreateStep(sequence: 1, name: "second"), fencingToken: 0, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.StepOutOfOrder);
     }
 
@@ -48,7 +219,7 @@ public class InMemoryJournalStoreTests
     public async Task AppendStepAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
     {
         // Act & Assert
-        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), TestToken));
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), fencingToken: 0, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.RunNotFound);
     }
 
@@ -59,7 +230,7 @@ public class InMemoryJournalStoreTests
     {
         // Arrange
         const int writerCount = 16;
-        await _sut.CreateRunAsync(CreateRun(), TestToken);
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
 
         // Act
         var results = await Task.WhenAll(Enumerable.Range(0, writerCount).Select(index => Task.Run(() => TryAppendAsync($"writer-{index}"), TestToken)));
@@ -78,9 +249,9 @@ public class InMemoryJournalStoreTests
     public async Task GetStepsAsync_GivenRecordedSteps_ShouldReturnThemInSequence()
     {
         // Arrange
-        await _sut.CreateRunAsync(CreateRun(), TestToken);
-        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), TestToken);
-        await _sut.AppendStepAsync(CreateStep(sequence: 1, name: "second"), TestToken);
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), fencingToken: 0, TestToken);
+        await _sut.AppendStepAsync(CreateStep(sequence: 1, name: "second"), fencingToken: 0, TestToken);
 
         // Act
         var steps = await _sut.GetStepsAsync(s_runId, TestToken);
@@ -94,12 +265,12 @@ public class InMemoryJournalStoreTests
     public async Task GetStepsAsync_AfterAnotherAppend_ShouldKeepTheReturnedListUnchanged()
     {
         // Arrange
-        await _sut.CreateRunAsync(CreateRun(), TestToken);
-        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), TestToken);
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), fencingToken: 0, TestToken);
         var steps = await _sut.GetStepsAsync(s_runId, TestToken);
 
         // Act
-        await _sut.AppendStepAsync(CreateStep(sequence: 1, name: "second"), TestToken);
+        await _sut.AppendStepAsync(CreateStep(sequence: 1, name: "second"), fencingToken: 0, TestToken);
 
         // Assert
         steps.Count.ShouldBe(1);
@@ -114,7 +285,7 @@ public class InMemoryJournalStoreTests
     public async Task UpdateRunAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
     {
         // Act & Assert
-        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.UpdateRunAsync(CreateRun(), TestToken));
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.UpdateRunAsync(CreateRun(), fencingToken: 0, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.RunNotFound);
     }
 
@@ -128,11 +299,11 @@ public class InMemoryJournalStoreTests
     public async Task CompleteStepAsync_GivenAStartedStep_ShouldReplaceItWithItsOutcome()
     {
         // Arrange
-        await _sut.CreateRunAsync(CreateRun(), TestToken);
-        await _sut.AppendStepAsync(CreateStartedStep(sequence: 0, name: "charge"), TestToken);
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.AppendStepAsync(CreateStartedStep(sequence: 0, name: "charge"), fencingToken: 0, TestToken);
 
         // Act
-        await _sut.CompleteStepAsync(CreateStep(sequence: 0, name: "charge"), TestToken);
+        await _sut.CompleteStepAsync(CreateStep(sequence: 0, name: "charge"), fencingToken: 0, TestToken);
 
         // Assert
         var step = (await _sut.GetStepsAsync(s_runId, TestToken)).ShouldHaveSingleItem();
@@ -145,11 +316,11 @@ public class InMemoryJournalStoreTests
     public async Task CompleteStepAsync_GivenAStepThatHasItsOutcome_ShouldThrowStepNotStarted()
     {
         // Arrange
-        await _sut.CreateRunAsync(CreateRun(), TestToken);
-        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "charge"), TestToken);
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "charge"), fencingToken: 0, TestToken);
 
         // Act & Assert
-        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.CompleteStepAsync(CreateStep(sequence: 0, name: "charge"), TestToken));
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.CompleteStepAsync(CreateStep(sequence: 0, name: "charge"), fencingToken: 0, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.StepNotStarted);
     }
 
@@ -161,11 +332,11 @@ public class InMemoryJournalStoreTests
     public async Task CompleteStepAsync_GivenAnotherNameOrPosition_ShouldThrowStepNotStarted(int sequence, string name)
     {
         // Arrange
-        await _sut.CreateRunAsync(CreateRun(), TestToken);
-        await _sut.AppendStepAsync(CreateStartedStep(sequence: 0, name: "charge"), TestToken);
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.AppendStepAsync(CreateStartedStep(sequence: 0, name: "charge"), fencingToken: 0, TestToken);
 
         // Act & Assert
-        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.CompleteStepAsync(CreateStep(sequence, name), TestToken));
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.CompleteStepAsync(CreateStep(sequence, name), fencingToken: 0, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.StepNotStarted);
     }
 
@@ -174,7 +345,7 @@ public class InMemoryJournalStoreTests
     public async Task CompleteStepAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
     {
         // Act & Assert
-        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.CompleteStepAsync(CreateStep(sequence: 0, name: "charge"), TestToken));
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.CompleteStepAsync(CreateStep(sequence: 0, name: "charge"), fencingToken: 0, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.RunNotFound);
     }
 
@@ -182,17 +353,17 @@ public class InMemoryJournalStoreTests
 
     private static WorkflowRun CreateRun()
     {
-        return new WorkflowRun(s_runId, "counting", "3", RunStatus.Running, OutputJson: null, Error: null, s_startedAt, s_startedAt);
+        return new WorkflowRun { RunId = s_runId, WorkflowName = "counting", InputJson = "3", Status = RunStatus.Running, CreatedAt = s_startedAt, UpdatedAt = s_startedAt };
     }
 
     private static StepRecord CreateStep(int sequence, string name)
     {
-        return new StepRecord(s_runId, sequence, name, StepStatus.Completed, "1", Error: null, s_startedAt, s_startedAt);
+        return new StepRecord { RunId = s_runId, Sequence = sequence, Name = name, Status = StepStatus.Completed, ResultJson = "1", StartedAt = s_startedAt, CompletedAt = s_startedAt };
     }
 
     private static StepRecord CreateStartedStep(int sequence, string name)
     {
-        return new StepRecord(s_runId, sequence, name, StepStatus.Started, ResultJson: null, Error: null, s_startedAt, CompletedAt: null);
+        return new StepRecord { RunId = s_runId, Sequence = sequence, Name = name, Status = StepStatus.Started, StartedAt = s_startedAt };
     }
 
     // Appends a step at position 0 and returns whether this writer recorded it.
@@ -200,7 +371,7 @@ public class InMemoryJournalStoreTests
     {
         try
         {
-            await _sut.AppendStepAsync(CreateStep(sequence: 0, name), TestToken);
+            await _sut.AppendStepAsync(CreateStep(sequence: 0, name), fencingToken: 0, TestToken);
             return true;
         }
         catch (AgentLedgerException exception) when (exception.ErrorCode == ErrorCodes.StepPositionTaken)

@@ -34,7 +34,32 @@
     {
       "code": "AGLC0302-01",
       "name": "RunAlreadyActive",
-      "description": "The run is executing in this runner already, so a second caller would run its next step a second time. A run is executed by one caller at a time; wait for the first call to return."
+      "description": "The run is executing already, in this runner or under the lease of another host, so a second caller would run its next step a second time. A run is executed by one caller at a time; wait for the first call to return or for the lease of the other host to expire."
+    },
+    {
+      "code": "AGLC0303-01",
+      "name": "RunNotWaiting",
+      "description": "A decision arrived for a run that does not wait for one. Only a run with the status Waiting takes a decision."
+    },
+    {
+      "code": "AGLC0303-02",
+      "name": "ApprovalNotWaiting",
+      "description": "No step of the run waits for an approval under the given name; it may have its decision already, from another person or an earlier call."
+    },
+    {
+      "code": "AGLC0303-03",
+      "name": "ApprovalExpired",
+      "description": "The decision arrived after the approval expired. The decision is not recorded, and the run ends with the status Expired."
+    },
+    {
+      "code": "AGLC0304-01",
+      "name": "OutcomeNotUnknown",
+      "description": "A settlement arrived for a step whose outcome is not unknown. Only a step with the status OutcomeUnknown, of a run with the same status, can be settled."
+    },
+    {
+      "code": "AGLC0304-02",
+      "name": "SettlementOutputMismatch",
+      "description": "A settlement that the call took effect gives an output of another type than the tool returns, so the workflow could not read it back or would read default values. Nothing is recorded, and the outcome can be settled again with the output type of the tool."
     },
     {
       "code": "AGLC0401-01",
@@ -64,7 +89,7 @@
     {
       "code": "AGLS0101-03",
       "name": "StepNotStarted",
-      "description": "The outcome of a step was to replace its started record, but the position holds no started step with that name; another writer recorded the outcome first."
+      "description": "The outcome of a step was to replace its started, waiting or unknown record, but the position holds no such step with that name; another writer recorded the outcome, the decision or the settlement first."
     },
     {
       "code": "AGLS0102-01",
@@ -75,6 +100,11 @@
       "code": "AGLS0201-01",
       "name": "JournalWriteFailed",
       "description": "The journal store failed to write a step or the outcome of a run. The run stays running and can be resumed once the store works again; the inner exception is the error of the store."
+    },
+    {
+      "code": "AGLS0301-01",
+      "name": "LeaseLost",
+      "description": "The lease of this host on the run was taken over by another host, usually because this host did not renew it in time. This host may no longer write to the run, and the other host continues it."
     }
   ]
 }
