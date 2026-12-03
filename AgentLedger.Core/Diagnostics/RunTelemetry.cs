@@ -113,11 +113,21 @@ internal sealed class RunTelemetry
     }
 
     /// <summary>
-    /// Adds an event for a failed attempt that is tried again to the current span.
+    /// Adds an event for a failed attempt that is tried again to the span of the current step.
     /// </summary>
+    /// <remarks>
+    /// Every retry runs inside the span of its step, so the current span of this source is that
+    /// step. When nobody records the spans of AgentLedger, the current span belongs to the host,
+    /// such as the span of a request, and gets no event.
+    /// </remarks>
     public static void AddRetryEvent(int attempt, Exception? exception, TimeSpan delay)
     {
-        Activity.Current?.AddEvent(new ActivityEvent(
+        if (Activity.Current is not { IsAllDataRequested: true } current || current.Source != Source)
+        {
+            return;
+        }
+
+        current.AddEvent(new ActivityEvent(
             "agentledger.retry",
             tags: new ActivityTagsCollection
             {

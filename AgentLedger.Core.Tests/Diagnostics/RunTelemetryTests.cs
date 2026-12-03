@@ -6,6 +6,7 @@ using AgentLedger.Common.Models;
 using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Tools;
 using AgentLedger.CommonTests.Workflows;
+using AgentLedger.Core.Diagnostics;
 using AgentLedger.Core.Options;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
@@ -330,6 +331,32 @@ public sealed class RunTelemetryTests : IDisposable
         runSpan.GetTagItem("error.type").ShouldBe(ErrorCodes.LeaseLost);
         runSpan.Status.ShouldBe(ActivityStatusCode.Error);
         leasesLost.GetMeasurementSnapshot().ShouldHaveSingleItem().Value.ShouldBe(1);
+    }
+
+    #endregion
+
+    #region AddRetryEvent
+
+    // A host that records no spans of AgentLedger still has spans of its own, such as the span of a
+    // request; a retry of a step must not end up as an event on one of them.
+    [Fact]
+    public void AddRetryEvent_GivenASpanOfAnotherSource_ShouldLeaveItAlone()
+    {
+        // Arrange
+        using var source = new ActivitySource("AgentLedger.Tests.Host");
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = candidate => candidate == source,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var hostSpan = source.StartActivity("GET /refunds").ShouldNotBeNull();
+
+        // Act
+        RunTelemetry.AddRetryEvent(1, new TimeoutException(), TimeSpan.Zero);
+
+        // Assert
+        hostSpan.Events.ShouldBeEmpty();
     }
 
     #endregion
