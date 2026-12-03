@@ -37,4 +37,4 @@ services.AddAgentLedgerResumer();
 services.AddAgentLedgerWorkflow<OrderConfirmationWorkflow>();
 ```
 
-The README of the repository covers tools and their safety rules, model calls, approvals, telemetry and the refund agent sample with its crash demo: https://github.com/panoskoni/agentledger
+The usage guide of the repository covers installation, tools and their safety rules, model calls, approvals, telemetry and the refund agent sample with its crash demo: https://github.com/panoskoni/agentledger/blob/main/docs/USAGE.md
