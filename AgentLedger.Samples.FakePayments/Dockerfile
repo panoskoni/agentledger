@@ -1,7 +1,7 @@
 # Builds the fake payment API of the refund sample, from the repository root:
 #   docker build -f AgentLedger.Samples.FakePayments/Dockerfile .
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.404 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0.100 AS build
 WORKDIR /src
 
 # The project file and the shared build settings first, so the restore layer is reused while only
