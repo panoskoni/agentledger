@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
@@ -20,6 +21,10 @@ public class WorkflowRunner(
     private static readonly MethodInfo s_resumeTypedMethod =
         typeof(WorkflowRunner).GetMethod(nameof(ResumeTypedAsync), BindingFlags.NonPublic | BindingFlags.Instance)!;
 
+    // The runs this runner executes right now. Two callers that execute one run at once would both
+    // run its next step, so the second caller is refused until runs get leases across hosts.
+    private readonly ConcurrentDictionary<Guid, byte> _activeRuns = new();
+
     public async Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workflow);
@@ -35,15 +40,59 @@ public class WorkflowRunner(
             CreatedAt: now,
             UpdatedAt: now);
 
-        await journal.CreateRunAsync(run, cancellationToken);
-        logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
+        // Claimed before the run is stored, so no caller can resume it before this one executes it.
+        Claim(run.RunId);
+        try
+        {
+            await journal.CreateRunAsync(run, cancellationToken);
+            logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
 
-        await ExecuteAsync(workflow, run, input, recordedSteps: [], cancellationToken);
+            await ExecuteAsync(workflow, run, input, recordedSteps: [], cancellationToken);
+        }
+        finally
+        {
+            Release(run.RunId);
+        }
 
         return run.RunId;
     }
 
     public async Task<WorkflowRun> ResumeAsync(Guid runId, CancellationToken cancellationToken = default)
+    {
+        // Claimed before the run is read, so a run that another caller finished meanwhile is read in
+        // its final state and returned as it is.
+        Claim(runId);
+        try
+        {
+            return await ResumeClaimedAsync(runId, cancellationToken);
+        }
+        finally
+        {
+            Release(runId);
+        }
+    }
+
+    public Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)
+    {
+        return journal.GetRunAsync(runId, cancellationToken);
+    }
+
+    private void Claim(Guid runId)
+    {
+        if (!_activeRuns.TryAdd(runId, 0))
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.RunAlreadyActive,
+                $"Run {runId} is executing in this runner already; a run is executed by one caller at a time.");
+        }
+    }
+
+    private void Release(Guid runId)
+    {
+        _activeRuns.TryRemove(runId, out _);
+    }
+
+    private async Task<WorkflowRun> ResumeClaimedAsync(Guid runId, CancellationToken cancellationToken)
     {
         var run = await journal.GetRunAsync(runId, cancellationToken)
             ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
@@ -72,11 +121,6 @@ public class WorkflowRunner(
         await (Task)resume.Invoke(this, [workflow, run, recordedSteps, cancellationToken])!;
 
         return (await journal.GetRunAsync(runId, cancellationToken))!;
-    }
-
-    public Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)
-    {
-        return journal.GetRunAsync(runId, cancellationToken);
     }
 
     // Async, so an input that cannot be read fails the returned task instead of throwing inside the

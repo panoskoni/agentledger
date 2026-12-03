@@ -46,6 +46,11 @@ public static class ErrorCodes
     public const string RunNotFound = "AGLC0301-01";
 
     /// <summary>
+    /// The run is executing already, so a second caller would run its next step a second time.
+    /// </summary>
+    public const string RunAlreadyActive = "AGLC0302-01";
+
+    /// <summary>
     /// Another writer already recorded a step at the same position of the run.
     /// </summary>
     public const string StepPositionTaken = "AGLS0101-01";

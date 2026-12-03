@@ -32,6 +32,11 @@
       "description": "No run exists with the requested id."
     },
     {
+      "code": "AGLC0302-01",
+      "name": "RunAlreadyActive",
+      "description": "The run is executing in this runner already, so a second caller would run its next step a second time. A run is executed by one caller at a time; wait for the first call to return."
+    },
+    {
       "code": "AGLS0101-01",
       "name": "StepPositionTaken",
       "description": "Another writer already recorded a step at the same position of the run."

@@ -5,6 +5,12 @@ namespace AgentLedger.Common.Abstractions;
 /// <summary>
 /// Starts, resumes and reads workflow runs.
 /// </summary>
+/// <remarks>
+/// A run is executed by one caller at a time: two callers that execute one run at once would both
+/// run its next step. The runner refuses a second call for a run it is executing with
+/// <c>AGLC0302-01</c>. It cannot see a run that another host executes; until runs get leases, only
+/// one host may execute a run.
+/// </remarks>
 public interface IWorkflowRunner
 {
     /// <summary>

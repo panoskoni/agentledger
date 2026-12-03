@@ -232,6 +232,42 @@ public class WorkflowRunnerTests
         Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
     }
 
+    // Two callers that execute one run at once would both run its next step, so the runner must
+    // refuse the second caller while the first one is still inside a step.
+    [Fact]
+    public async Task ResumeAsync_WhileTheRunIsStillExecuting_ShouldThrowRunAlreadyActive()
+    {
+        // Arrange
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var calls = 0;
+        var workflow = new DelegateWorkflow<int, int>("slow", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-approval", _ =>
+            {
+                calls++;
+                stepEntered.SetResult();
+                return release.Task;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var start = sut.StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeAsync(runId, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunAlreadyActive);
+        release.SetResult(1);
+        await start;
+        calls.ShouldBe(1);
+        (await sut.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+    }
+
     // An unknown id is a caller mistake and must say so, instead of looking like an empty run.
     [Fact]
     public async Task ResumeAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
