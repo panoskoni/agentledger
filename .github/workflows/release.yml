@@ -78,23 +78,24 @@ jobs:
             dotnet pack "$project/$project.csproj" --configuration Release --output artifacts "-p:Version=$version"
           done
 
-      # A version with a suffix is a prerelease. A run again after a failure uploads only the
-      # packages the release is missing, so a package that a host may have restored already is
-      # never replaced by another build of the same version.
+      # A version with a suffix is a prerelease. The release is created without files and the
+      # packages are uploaded after it, because gh keeps a release with files a draft until every
+      # upload succeeded, and a run again would not find that draft. A run again after a failure
+      # uploads only the packages the release is missing, so a package that a host may have
+      # restored already is never replaced by another build of the same version.
       - name: Publish the packages in the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            uploaded="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
-            for package in artifacts/*.nupkg; do
-              if ! grep -qxF "$(basename "$package")" <<< "$uploaded"; then
-                gh release upload "$GITHUB_REF_NAME" "$package"
-              fi
-            done
-          else
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             prerelease=""
             if [[ "$version" == *-* ]]; then prerelease="--prerelease"; fi
-            gh release create "$GITHUB_REF_NAME" artifacts/*.nupkg --title "$version" --notes-file release-notes.md $prerelease
+            gh release create "$GITHUB_REF_NAME" --title "$version" --notes-file release-notes.md $prerelease
           fi
+          uploaded="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+          for package in artifacts/*.nupkg; do
+            if ! grep -qxF "$(basename "$package")" <<< "$uploaded"; then
+              gh release upload "$GITHUB_REF_NAME" "$package"
+            fi
+          done
