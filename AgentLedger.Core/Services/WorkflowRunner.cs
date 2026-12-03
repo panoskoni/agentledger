@@ -456,9 +456,10 @@ public class WorkflowRunner : IWorkflowRunner
         }
 
         // An enqueued run is stored with fencing token 0 and a started run with 1, and every claim
-        // raises the token, so a token above 1 means an earlier execution began: a resume, after a
+        // raises the token, so a token above 1 means the run was claimed before: a resume, after a
         // crash, a decision, a settlement or for an expiry. The first execution of an enqueued run
-        // is not one.
+        // is not one, unless an earlier claim was given back without executing anything, such as
+        // one of a resumer that stopped; for telemetry that is close enough.
         var resumed = lease.FencingToken > 1;
         using var activity = RunTelemetry.StartRun(stored, resumed);
         if (resumed)
