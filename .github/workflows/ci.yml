@@ -117,6 +117,35 @@ jobs:
             dotnet pack "$project/$project.csproj" --configuration Release --output artifacts
           done
 
+  portal:
+    name: Check the portal
+    runs-on: ubuntu-24.04
+    # Installing and checking the React app takes a few minutes; 10 minutes stops a hung run long
+    # before the default of 6 hours.
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: AgentLedger.Samples.Portal/ClientApp
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: AgentLedger.Samples.Portal/ClientApp/package-lock.json
+
+      - name: Install the packages of the lock file
+        run: npm ci
+
+      # Type check, unit tests, lint, format check and a production build, as `npm run check` does
+      # locally. The Playwright walkthrough needs the live demo IdentityServer, so it is not run here.
+      - name: Check the React app
+        run: npm run check
+
   crash-demo:
     name: Crash demo
     runs-on: ubuntu-24.04
