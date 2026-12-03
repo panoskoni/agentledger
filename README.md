@@ -1,5 +1,8 @@
 # AgentLedger
 
+[![CI](https://github.com/panoskoni/agentledger/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/panoskoni/agentledger/actions/workflows/ci.yml)
+[![NuGet](https://img.shields.io/nuget/vpre/AgentLedger.Core.svg?label=nuget)](https://www.nuget.org/packages/AgentLedger.Core)
+
 AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. Runs, steps, model calls, tools with their safety rules and retry budgets, approvals and the background resumer work with an in-memory store and a PostgreSQL store, where hosts that share one database never execute the same run. Runs and steps produce OpenTelemetry traces and metrics, and a refund agent sample shows it all with a crash demo: the host crashes right after it paid a refund, starts again, and does not pay it twice.
 
 ## Table of contents
@@ -309,7 +312,7 @@ The run completes with the charge of step 2, and the payment API still holds exa
 - [x] #2 Durable step journal and run resume
 - [x] #3 Model calls, tool safety and retry budgets
 - [x] #4 PostgreSQL store, background resumer and approvals
-- [ ] #5 Tracing, the refund agent sample and release 0.1.0
+- [x] #5 Tracing, the refund agent sample and release 0.1.0
 
 ## How this project is built
 I designed AgentLedger and made every architecture decision; `docs/DESIGN.md` records the decisions and the alternatives I rejected. The implementation is written with agentic AI tooling under my direction, and every change reaches `develop` through a pull request that I review and merge.
