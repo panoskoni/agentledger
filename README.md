@@ -72,6 +72,10 @@ A `nuget.config` beside the solution adds the folder as a package source. The ma
 </configuration>
 ```
 
+The file replaces the package sources of the folder it is in. A host that restores from other feeds too, such as a private feed or a mirror, adds each of them back with a mapping of its own; with source mapping on, a feed that no pattern maps is not used at all.
+
+Then add the packages, with the version of the release you downloaded, for example `--version 0.1.0-rc.1` for a release candidate:
+
 ```powershell
 dotnet add package AgentLedger.Hosting --version 0.1.0
 dotnet add package AgentLedger.EntityFrameworkCore --version 0.1.0
