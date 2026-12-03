@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
@@ -832,6 +833,32 @@ public class WorkflowContextTests
         run.Status.ShouldBe(RunStatus.Completed);
         run.OutputJson.ShouldBe(JsonSerializer.Serialize("Refund approved."));
         chatClient.Requests.ShouldBe(2);
+    }
+
+    // A 4xx answer is the same on every attempt, so asking again only costs time; a request
+    // timeout and a rate limit pass, so they are asked again.
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, 1, RunStatus.Failed)]
+    [InlineData(HttpStatusCode.Unauthorized, 1, RunStatus.Failed)]
+    [InlineData(HttpStatusCode.RequestTimeout, 2, RunStatus.Completed)]
+    [InlineData(HttpStatusCode.TooManyRequests, 2, RunStatus.Completed)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, 2, RunStatus.Completed)]
+    public async Task CallModelAsync_GivenAnHttpFailure_ShouldAskAgainOnlyWhenTheAnswerCanChange(HttpStatusCode statusCode, int expectedRequests, RunStatus expectedStatus)
+    {
+        // Arrange
+        var chatClient = new FakeChatClient()
+            .Fail(new HttpRequestException("The provider refused the request.", inner: null, statusCode))
+            .Answer("Refund approved.");
+        var workflow = new DelegateWorkflow<string, string>("asking", async (context, input, token) =>
+            (await context.CallModelAsync("ask", chatClient, [new ChatMessage(ChatRole.User, input)], budget: s_quickBudget, cancellationToken: token)).Text);
+        _catalog.Add(workflow);
+
+        // Act
+        var runId = await _sut.StartAsync(workflow, "Refund order-1?", TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(expectedStatus);
+        chatClient.Requests.ShouldBe(expectedRequests);
     }
 
     // A client that invokes functions would run the tools of the model inside one step, and again

@@ -103,7 +103,9 @@ public interface IWorkflowContext
     /// <remarks>
     /// - A model call is safe to retry: a failed call is retried within the budget, by default
     ///   <see cref="Models.RetryBudget.ModelCall"/>, and the step fails with
-    ///   <see cref="Exceptions.StepFailedException"/> once the budget is spent.
+    ///   <see cref="Exceptions.StepFailedException"/> once the budget is spent. An
+    ///   <see cref="HttpRequestException"/> with a 4xx status is not retried, except 408 and 429,
+    ///   because the provider answers it the same way every time.
     /// - Only the response is stored, with the JSON options of Microsoft.Extensions.AI; the messages
     ///   are not, because the code builds them the same way on every attempt.
     /// - The chat client must not invoke functions itself. Run each tool call the model asks for with

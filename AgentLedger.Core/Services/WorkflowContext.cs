@@ -142,7 +142,7 @@ internal sealed class WorkflowContext(
                     return response;
                 },
                 modelBudget,
-                exception => exception is not AgentLedgerException,
+                exception => exception is not AgentLedgerException && !IsPermanentHttpFailure(exception),
                 AIJsonUtilities.DefaultOptions,
                 cancellationToken));
     }
@@ -202,6 +202,14 @@ internal sealed class WorkflowContext(
                 ErrorCodes.ChatClientInvokesFunctions,
                 $"The response of model call '{stepName}' contains function results, so its chat client invoked functions itself.");
         }
+    }
+
+    // A 4xx answer of a provider is the same on the next attempt, so retrying it only costs time;
+    // a request timeout (408) and a rate limit (429) pass, so they are retried.
+    private static bool IsPermanentHttpFailure(Exception exception)
+    {
+        return exception is HttpRequestException { StatusCode: { } statusCode }
+            && (int)statusCode is >= 400 and < 500 and not 408 and not 429;
     }
 
     private static void ValidateStepName(string name)
