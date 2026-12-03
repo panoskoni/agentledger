@@ -491,14 +491,14 @@ public class WorkflowRunner : IWorkflowRunner
         {
             throw new AgentLedgerException(
                 ErrorCodes.LeaseLost,
-                $"The lease of {Owner} on run {lease.RunId} was taken over by another host, which continues the run.",
+                $"The lease of {Owner} on run {lease.RunId} was lost: another host took it over, or it could not be renewed before it expired. The run goes on under the next host that claims it.",
                 exception);
         }
         finally
         {
             // The heartbeat never replaces the outcome of the work, and the lease is released
             // whatever the heartbeat did.
-            await heartbeatStop.CancelAsync();
+            await CancelQuietlyAsync(heartbeatStop, lease);
             await heartbeat.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await ReleaseLeaseAsync(lease);
         }
@@ -531,7 +531,7 @@ public class WorkflowRunner : IWorkflowRunner
                 if (renewed is null)
                 {
                     _logger.LogWarning("The lease of {Owner} on run {RunId} was lost; this runner stops executing the run.", Owner, lease.RunId);
-                    await StopTheWorkAsync(leaseLost, lease);
+                    await CancelQuietlyAsync(leaseLost, lease);
                     return;
                 }
 
@@ -542,25 +542,27 @@ public class WorkflowRunner : IWorkflowRunner
         {
             // The work ended, so the lease needs no more renewals.
         }
-        catch (Exception exception)
+        catch (Exception exception) when (!stop.IsCancellationRequested)
         {
             // A heartbeat that stops renewing would let the lease expire under work that goes on,
-            // so the work stops as if the lease were lost.
+            // so the work stops as if the lease were lost. Once the work ended, nothing is left to
+            // stop.
             _logger.LogError(exception, "The heartbeat of {Owner} on run {RunId} failed; this runner stops executing the run.", Owner, lease.RunId);
-            await StopTheWorkAsync(leaseLost, lease);
+            await CancelQuietlyAsync(leaseLost, lease);
         }
     }
 
-    // The work registers callbacks on its token, and one that throws must not end the heartbeat.
-    private async Task StopTheWorkAsync(CancellationTokenSource leaseLost, RunLease lease)
+    // The work and the store register callbacks on these tokens, and one that throws must neither
+    // end the heartbeat nor skip the release of the lease.
+    private async Task CancelQuietlyAsync(CancellationTokenSource source, RunLease lease)
     {
         try
         {
-            await leaseLost.CancelAsync();
+            await source.CancelAsync();
         }
         catch (AggregateException exception)
         {
-            _logger.LogWarning(exception, "A cancellation callback of run {RunId} failed while {Owner} stopped executing it.", lease.RunId, Owner);
+            _logger.LogWarning(exception, "A cancellation callback of run {RunId} failed while {Owner} stopped working on it.", lease.RunId, Owner);
         }
     }
 

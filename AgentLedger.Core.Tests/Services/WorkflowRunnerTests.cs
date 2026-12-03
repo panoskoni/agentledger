@@ -311,6 +311,40 @@ public class WorkflowRunnerTests
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
     }
 
+    // Code inside a step can register a callback on its token that throws; the heartbeat must still
+    // stop the run when it finds the lease taken over, instead of dying with the callback.
+    [Fact]
+    public async Task StartAsync_WhenACancellationCallbackThrows_ShouldStillStopWithLeaseLost()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("throwing-callback", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-the-model", async stepToken =>
+            {
+                using var registration = stepToken.Register(() => throw new InvalidOperationException("The callback of a client failed."));
+                stepEntered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, stepToken);
+                return 1;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+        await _journal.TryClaimRunAsync(runId, "another-host", s_startTime.AddMinutes(5), s_runnerOptions.LeaseDuration, TestToken);
+
+        // Act
+        _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => start.WaitAsync(TimeSpan.FromSeconds(30), TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
     // A heartbeat longer than half the lease loses the lease to a single late or failed renewal, so
     // the runner must refuse such options at once.
     [Theory]
