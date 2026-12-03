@@ -1,0 +1,12 @@
+# Only the sources and the shared build files go into the build context; build output, test
+# results and the repository history would only make it larger and slower.
+**/bin/
+**/obj/
+TestResults/
+artifacts/
+.git/
+.github/
+.vs/
+.vscode/
+.idea/
+**/*.user

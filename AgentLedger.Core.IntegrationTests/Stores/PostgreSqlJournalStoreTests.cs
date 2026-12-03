@@ -35,7 +35,8 @@ public sealed class PostgreSqlJournalStoreTests(PostgreSqlFixture fixture) : IAs
             InputJson = """{"$decision":"approved","DecidedBy":"alice@example.com","Comment":null}""",
             Status = RunStatus.Waiting,
             Error = new RecordedError("System.TimeoutException", "The payment API did not answer in time."),
-            WaitUntil = s_now.AddDays(1)
+            WaitUntil = s_now.AddDays(1),
+            TraceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
         };
 
         // Act

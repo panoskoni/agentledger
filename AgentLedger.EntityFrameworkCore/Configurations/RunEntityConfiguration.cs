@@ -28,6 +28,9 @@ internal sealed class RunEntityConfiguration : IEntityTypeConfiguration<RunEntit
         builder.Property(run => run.CreatedAt).HasColumnName("created_at");
         builder.Property(run => run.UpdatedAt).HasColumnName("updated_at");
         builder.Property(run => run.WaitUntil).HasColumnName("wait_until");
+
+        // A W3C traceparent is 55 characters; the limit leaves room for a later version of it.
+        builder.Property(run => run.TraceParent).HasColumnName("trace_parent").HasMaxLength(128);
         builder.Property(run => run.LeaseOwner).HasColumnName("lease_owner");
         builder.Property(run => run.LeaseExpiresAt).HasColumnName("lease_expires_at");
         builder.Property(run => run.FencingToken).HasColumnName("fencing_token");

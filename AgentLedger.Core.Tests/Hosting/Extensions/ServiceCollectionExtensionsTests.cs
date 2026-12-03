@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
@@ -9,6 +10,7 @@ using AgentLedger.Core.Stores;
 using AgentLedger.Hosting.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
@@ -152,6 +154,27 @@ public class ServiceCollectionExtensionsTests
         // Assert
         using var provider = services.BuildServiceProvider();
         provider.GetRequiredService<IJournalStore>().ShouldBeSameAs(store);
+    }
+
+    // A host owns its meters through its meter factory, and its metric pipeline listens there; the
+    // runner of the container must record its metrics on that factory, not on a meter of its own.
+    [Fact]
+    public async Task AddAgentLedger_GivenAHostWithMetrics_ShouldRecordTheMetricsOfTheRunnerOnItsMeterFactory()
+    {
+        // Arrange
+        var services = new ServiceCollection().AddMetrics();
+        services.AddSingleton(new StepCounter());
+        services.AddSingleton(CrashPlan.Never);
+        services.AddAgentLedger();
+        services.AddAgentLedgerWorkflow<CountingWorkflow>();
+        await using var provider = services.BuildServiceProvider(validateScopes: true);
+        using var runDurations = new MetricCollector<double>(provider.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.run.duration");
+
+        // Act
+        await provider.GetRequiredService<IWorkflowRunner>().StartAsync(provider.GetRequiredService<CountingWorkflow>(), 2, TestToken);
+
+        // Assert
+        runDurations.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags["agentledger.workflow.name"].ShouldBe(CountingWorkflow.WorkflowName);
     }
 
     #endregion

@@ -20,6 +20,7 @@ This document records the decisions behind AgentLedger and the alternatives that
 15. [Runs, steps and the journal](#15-runs-steps-and-the-journal)
 16. [Model calls, tools and retry budgets](#16-model-calls-tools-and-retry-budgets)
 17. [The PostgreSQL store, leases, the resumer and approvals](#17-the-postgresql-store-leases-the-resumer-and-approvals)
+18. [Tracing, the refund agent sample and release 0.1.0](#18-tracing-the-refund-agent-sample-and-release-010)
 
 ## 1. Purpose
 An agent workflow chains model calls and tool calls, and any of them can fail halfway: a process restarts during a deployment, a tool call times out, a host runs out of memory. Most agent frameworks then either start the run again, which repeats work that already happened (a second refund, a second email), or drop the run.
@@ -86,13 +87,13 @@ Together these rules make every step effectively once: a finished step is never 
 - **A distributed lock service:** rejected, because the database already holds the lease.
 
 ## 9. Observability
-**Decision:** runs, steps, model calls and tool calls produce OpenTelemetry traces and metrics. Model calls follow the OpenTelemetry semantic conventions for generative AI. Those conventions are still marked as in development, so attribute names can change; AgentLedger follows the current version and notes every change of it in the changelog.
+**Decision:** runs, steps, model calls and tool calls produce OpenTelemetry traces and metrics. Model calls follow the OpenTelemetry semantic conventions for generative AI. Those conventions are still marked as in development, so attribute names can change; AgentLedger follows the current version and notes every change of it in the changelog. Section 18 sets the spans and metrics.
 
 **Alternatives considered:**
 - **Logs only:** rejected, because a run spans many calls and possibly several processes, and only a trace shows it as one unit.
 
 ## 10. The refund agent sample
-**Decision:** the sample is a refund agent. The model reads the refund request, a tool looks up the order, a human approves refunds above a threshold, and a fake payment API pays the refund and times out at random. The crash demo stops the process in the middle of a run and starts it again; no refund is paid twice.
+**Decision:** the sample is a refund agent. The model reads the refund request, a tool looks up the order, a human approves refunds above a threshold, and a fake payment API pays the refund and times out at random. The crash demo stops the process in the middle of a run and starts it again; no refund is paid twice. Section 18 sets how the sample runs.
 
 **Alternatives considered:**
 - **A chat assistant:** rejected, because it has no side effect that hurts when it is repeated, so it cannot show what the journal prevents.
@@ -138,7 +139,7 @@ Together these rules make every step effectively once: a finished step is never 
 - **A public constructor, so callers can throw the exception with codes of their own:** rejected, because a code outside the register would break the promise that every code is documented.
 
 ## 14. Branches, issues and releases
-**Decision:** `develop` is the default branch and `main` holds the releases. Every milestone has an issue; the work happens on `feature/<issue>-Short-Title-Case-Summary` and reaches `develop` through a pull request. A release goes through `release/x.y.z`, is tagged `x.y.z-rc.N` while it is tested and `vx.y.z` when it ships.
+**Decision:** `develop` is the default branch and `main` holds the releases. Every milestone has an issue; the work happens on `feature/<issue>-Short-Title-Case-Summary` and reaches `develop` through a pull request. A release goes through `release/x.y.z`, is tagged `vx.y.z-rc.N` while it is tested and `vx.y.z` when it ships; every tag publishes its version to nuget.org, a release candidate as a prerelease. The release branch renames `## vNext` in `CHANGELOG.md` to the version, such as `## 0.1.0`, before the first tag, and the release takes its notes from that section and stops when it is missing.
 
 **Alternatives considered:**
 - **Trunk-based development, with short-lived branches straight into `main`:** rejected, because a release is cut from `develop` after a round of testing, and `main` always matches the latest published package.
@@ -229,3 +230,31 @@ Together these rules make every step effectively once: a finished step is never 
 - **Handing an expired approval to the workflow as an answer:** rejected, because a workflow that forgets the case would leave the run in limbo; an expired approval ends the run.
 - **A default deadline for approvals:** rejected, because how long a person may take depends on the decision.
 - **Two stacked pull requests for the store and the approvals:** rejected, because they belong to one issue.
+
+## 18. Tracing, the refund agent sample and release 0.1.0
+**Decision:**
+- **No OpenTelemetry dependency in the library:** AgentLedger emits its telemetry through the `ActivitySource` and `Meter` of the .NET runtime, as Microsoft recommends for libraries. `AgentLedgerDiagnostics` names both, so a host subscribes with `AddSource` and `AddMeter`. The meter comes from the `IMeterFactory` of the host when there is one.
+- **Spans on the generative AI conventions:** each execution of a run is an `invoke_workflow {workflow}` span with `gen_ai.operation.name` and `gen_ai.agent.name`; a tool call is an `execute_tool {tool}` span with `gen_ai.tool.name` and `gen_ai.tool.type`; any other step is a `step {name}` span. The reference is semantic-conventions-genai 0.1.0, whose documents are all marked as in development. Attributes of AgentLedger itself, such as the run id, the outcome and the safety of a tool, live under `agentledger.*`.
+- **No inference span of its own:** the step span of a model call is the parent of the `chat {model}` span that `UseOpenTelemetry()` of Microsoft.Extensions.AI records, so the token usage is recorded once, by the chat client.
+- **Replays and resumes:** a replayed step did no work and gets no span; the run span counts the replayed steps. A run stores the W3C trace context of the span that created it, the request that enqueued it or its first execution, and every later execution links to that trace instead of joining it, because a resume can come hours later on another host. An execution is a resume when the run was claimed before, which the fencing token of its lease tells: an enqueued run is stored with token 0, a started run with 1, and every claim raises it. The first execution of an enqueued run is no resume; one after a crash, a decision, a settlement or for an expiry is. The signal is close, not exact: a claim given back without executing anything, such as one a stopping resumer gives back, marks the next first execution as a resume, which telemetry can bear; an exact signal would need a marker of its own on the run.
+- **Errors and outcomes:** the run span is an error only when the run failed or AgentLedger itself failed, a lost lease included; a stopped host, a waiting approval and an expiry are outcomes, not errors. An unknown outcome is an error on its tool span, where it happened. The heartbeat of a run started inline runs inside its span, so its renewals show up there; on a resumed run they belong to no span.
+- **Retries:** each failed attempt that is tried again is an `agentledger.retry` event on the span of its step, with the attempt and the type of the error.
+- **No content:** spans and metrics carry no inputs, outputs or exception messages, because those can hold personal data; an error is named by its type or AgentLedger error code. Message content stays opt-in on the chat client.
+- **Metrics:** `agentledger.run.duration` and `agentledger.step.duration` in seconds, `agentledger.run.resumes`, `agentledger.lease.lost` and `agentledger.tool.outcome_unknown`, with tags of low cardinality only: never a run id. Token metrics stay with Microsoft.Extensions.AI. Every log line of an execution is in a scope with the run id and the workflow name.
+- **The sample:** the model step reads the request as structured output, `look-up-order` is safe to retry, refunds above 100 EUR wait for an approval, and `pay-refund` is checkable. A scripted chat client reads the requests by default, so the sample needs no API key; `Model:Provider=OpenAi` uses any OpenAI-compatible endpoint.
+- **The fake payment API as a service of its own:** it charges every call without deduplicating it, records a charge before it answers, answers 30% of the charges after the agent gave up, and lists the charges of an idempotency key, which is the check. Its charges survive a crash of the agent, which is what the crash demo counts.
+- **Docker Compose:** the agent, the payment API, PostgreSQL and the Aspire dashboard, on pinned images; the services run on the chiseled ASP.NET Core image as a non-root user, with an exec-form entrypoint. The sample keeps database spans only inside another span, so the queries of the resumer do not bury the traces of the runs.
+- **A deterministic crash:** `Demo:CrashAfterPaymentOfOrder` ends the host with `Environment.FailFast` right after the payment API answered the charge of one order, before the tool returns and so before the journal records it; the payment API answers that order on time (`FakePayments:OnTimeOrders`), so the crash never races the check of a late answer. `demo/crash-demo.ps1` runs the demo and fails unless the payment API holds exactly one charge for the run, and a CI job runs it on Linux.
+- **Packages:** `AgentLedger.Common`, `AgentLedger.Core`, `AgentLedger.Hosting` and `AgentLedger.EntityFrameworkCore`, with symbol packages, the repository commit for Source Link and package validation. They carry a README of their own, because nuget.org renders neither Mermaid nor relative images.
+- **Publishing:** a `v*` tag runs `release.yml`: a test job without the tokens that publish, then a publish job in the `release` environment, which needs the approval of the owner. The publish job reads the notes from the section of the version in the changelog and stops when it is missing, packs with the version of the tag, pushes to nuget.org with trusted publishing, so no API key is stored, and with `--skip-duplicate`, and creates or updates the GitHub release, so a release that failed halfway can be run again. `v0.1.0-rc.1` publishes the prerelease `0.1.0-rc.1`, and `v0.1.0` publishes `0.1.0`.
+- **Dependency floors:** the libraries stay on the lowest versions that work, `Microsoft.Extensions.AI.Abstractions` 10.11.1 and Microsoft.Extensions 10.0.15, so a host is not forced onto newer packages.
+
+**Alternatives considered:**
+- **An `AgentLedger.OpenTelemetry` package with an `AddAgentLedger()` helper:** rejected for now, because two public constants do the same without another package.
+- **An inference span of AgentLedger for model calls:** rejected, because the chat client records one already, and two would count the tokens twice.
+- **Resumed executions inside the trace that created the run:** rejected, because a trace that spans hours and hosts is hard to read and some backends drop it; a link keeps the executions apart and connected.
+- **`gen_ai.*` metrics:** rejected for now, because semantic-conventions-genai 0.1.0 renamed them, and Microsoft.Extensions.AI still emits the old names.
+- **A fake payment API inside the agent:** rejected, because the crash would wipe the charges that prove no refund was paid twice.
+- **Killing the container at a random moment for the demo:** rejected for the script, because the moment between the charge and its record lasts milliseconds; the README still shows `docker compose kill` by hand.
+- **Only `0.1.0-preview.1` on nuget.org:** rejected, because the issue asks for 0.1.0 and a version on nuget.org can never be deleted or used again; the release candidate is the preview.
+- **An API key in a repository secret:** rejected, because nuget.org keys expire after at most 30 days, and trusted publishing needs no key at all.

@@ -22,7 +22,31 @@
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/panoskoni/agentledger</PackageProjectUrl>
     <RepositoryUrl>https://github.com/panoskoni/agentledger</RepositoryUrl>
+    <PackageTags>ai;agents;llm;durable-execution;workflow;journal;resume;idempotency;opentelemetry;microsoft-extensions-ai</PackageTags>
+    <PackageReleaseNotes>https://github.com/panoskoni/agentledger/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <!-- nuget.org renders neither Mermaid nor relative images, so the packages carry a short README
+         of their own that links to the repository. -->
+    <PackageReadmeFile>README.nuget.md</PackageReadmeFile>
+    <!-- The commit goes into the package, and the symbols into a .snupkg beside it, so a debugger
+         steps into the exact sources through Source Link, which the .NET SDK includes. -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <!-- Checks the packages after pack; from the release after 0.1.0 it also compares the public API
+         with the previous release. -->
+    <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
+
+  <!-- Paths in the packages are normalised on CI only, because locally the debugger needs the real
+       paths to find the sources. -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <!-- Packed only by the projects that are packed at all. -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)README.nuget.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

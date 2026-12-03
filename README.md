@@ -1,10 +1,12 @@
 # AgentLedger
 
-AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. It is at milestone #4: runs, steps, model calls, tools with their safety rules and retry budgets, approvals and the background resumer work with the in-memory store and the PostgreSQL store, where hosts that share one database never execute the same run; tracing and the sample arrive with #5 (see [TODOs](#todos)).
+AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10. Runs, steps, model calls, tools with their safety rules and retry budgets, approvals and the background resumer work with an in-memory store and a PostgreSQL store, where hosts that share one database never execute the same run. Runs and steps produce OpenTelemetry traces and metrics, and a refund agent sample shows it all with a crash demo: the host crashes right after it paid a refund, starts again, and does not pay it twice.
 
 ## Table of contents
+- [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
+- [Telemetry](#telemetry)
 - [Local development](#local-development)
 - [Testing](#testing)
 - [Conventions](#conventions)
@@ -12,13 +14,40 @@ AgentLedger records every step of an AI agent workflow in a journal, so a run th
 - [TODOs](#todos)
 - [How this project is built](#how-this-project-is-built)
 
+## Architecture
+```mermaid
+flowchart LR
+    caller["Caller<br/>controller or message handler"] -- "StartAsync, EnqueueAsync,<br/>DecideAsync, SettleOutcomeAsync" --> runner
+    resumer["WorkflowResumer<br/>AgentLedger.Hosting"] -- "claims runs under a lease<br/>and resumes them" --> runner
+    subgraph core["AgentLedger.Core"]
+        runner["WorkflowRunner"] --> context["WorkflowContext<br/>replays recorded steps,<br/>journals new ones"]
+    end
+    context -- "CallModelAsync" --> model["IChatClient"]
+    context -- "CallToolAsync" --> tools["ITool, ICheckableTool"]
+    context -- "WaitForApprovalAsync" --> journal
+    runner <--> journal[("IJournalStore<br/>in memory or PostgreSQL")]
+    context <--> journal
+    core -. "spans and metrics" .-> otel["OpenTelemetry"]
+```
+
+- A workflow runs inline with `StartAsync`, or later on any host with `EnqueueAsync` and the resumer.
+- Every step goes into the journal once it ends; a resumed run replays the recorded steps and executes only the rest.
+- A run executes under a lease, so two hosts never execute it at the same time, and a host that lost its lease can no longer write.
+
 ## Prerequisites
 - .NET SDK 10.0.401 or a later 10.0 feature band; `global.json` pins the version.
-- Docker, for the PostgreSQL integration tests; without it, set `AGENTLEDGER_SKIP_INTEGRATION_TESTS=true` to skip them (see `README.Tests.md`).
-- PowerShell 5.1 or later, or Bash, for the test scripts.
+- Docker, for the PostgreSQL integration tests and the sample; without it, set `AGENTLEDGER_SKIP_INTEGRATION_TESTS=true` to skip the integration tests (see `README.Tests.md`).
+- PowerShell 5.1 or later, or Bash, for the test scripts; the crash demo script runs in PowerShell.
 
 ## Installation
-The packages are not published yet. Version `0.1.0` is planned with #5; until then, reference the projects directly.
+The packages are published to nuget.org from version 0.1.0 on. A release candidate such as `0.1.0-rc.1` is a prerelease, which `dotnet add package` installs only with `--prerelease`. The 0.x versions are previews: the API can change between minor versions.
+
+```powershell
+dotnet add package AgentLedger.Hosting
+dotnet add package AgentLedger.EntityFrameworkCore
+```
+
+`AgentLedger.Hosting` brings `AgentLedger.Core` and `AgentLedger.Common`; a project that only implements tools or a store references `AgentLedger.Common` alone.
 
 A workflow is a class whose side effects run in named steps:
 
@@ -139,23 +168,57 @@ var charge = await context.CallToolAsync(chargeCard, new ChargeRequest(request.O
 - The idempotency key of a call is `{runId}:{stepName}`, the same on every attempt and every resume.
 - `RetryBudget` sets the attempts, the timeout of each attempt and the wait between them; the defaults explain every timeout value in a comment.
 
+## Telemetry
+AgentLedger emits its traces and metrics through `System.Diagnostics`, so it references no OpenTelemetry package. A host that uses OpenTelemetry subscribes to them, and to the inference spans of the chat client:
+
+```csharp
+services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing
+        .AddSource(AgentLedgerDiagnostics.ActivitySourceName)
+        .AddSource("Experimental.Microsoft.Extensions.AI"))
+    .WithMetrics(metrics => metrics
+        .AddMeter(AgentLedgerDiagnostics.MeterName)
+        .AddMeter("Experimental.Microsoft.Extensions.AI"));
+
+services.AddChatClient(innerClient).UseOpenTelemetry();
+```
+
+- **Spans:** each execution of a run is an `invoke_workflow {workflow}` span, a tool call an `execute_tool {tool}` span and any other step a `step {name}` span, following the OpenTelemetry semantic conventions for generative AI (semantic-conventions-genai 0.1.0). Those conventions are still marked as in development, so attribute names can change; the changelog notes every change.
+- **Model calls:** the step span of a model call is the parent of the `chat {model}` span that `UseOpenTelemetry()` records, so the token usage is recorded once, by the chat client.
+- **Resumes:** a replayed step gets no span; the run span counts the replayed steps. A run stores the trace that created it, and every later execution, on any host, links to that trace. `agentledger.run.resumed` and the resume counter mark executions that an earlier execution had started, such as after a crash or a decision; the first execution of an enqueued run is not one.
+- **Errors:** the run span is an error when the run failed or its lease was lost; an unknown outcome is an error on its tool span, and a waiting approval or an expiry is an outcome, not an error.
+- **Retries:** each failed attempt that is tried again is an `agentledger.retry` event on the span of its step.
+- **No content:** spans carry no inputs, outputs or exception messages; an error is named by its type or AgentLedger error code. Message content stays opt-in on the chat client, through `EnableSensitiveData`.
+- **Metrics:** `agentledger.run.duration` and `agentledger.step.duration` in seconds, by workflow, kind of step and outcome; `agentledger.run.resumes`, `agentledger.lease.lost` and `agentledger.tool.outcome_unknown` as counters.
+- **Logs:** every log line of an execution is in a scope with the run id and the workflow name.
+
 ## Local development
 ```powershell
 git clone https://github.com/panoskoni/agentledger.git
 cd agentledger
 dotnet build AgentLedger.slnx
-dotnet run --project AgentLedger.Samples.RefundAgent --urls http://localhost:5000
 ```
 
-The sample host then answers on `http://localhost:5000/health` with its status and the time of the check.
+The sample runs without Docker too, with the journal in memory. Start the fake payment API and the refund agent in two terminals:
+
+```powershell
+dotnet run --project AgentLedger.Samples.FakePayments --urls http://localhost:8081
+```
+
+```powershell
+dotnet run --project AgentLedger.Samples.RefundAgent --urls http://localhost:8080
+```
+
+The refund agent then answers on `http://localhost:8080/health`; [Container build](#container-build) shows the requests to try. The crash demo needs the PostgreSQL journal of the compose file, because a journal in memory dies with the process.
 
 | Project | Purpose |
 |---------|---------|
 | `AgentLedger.Common` | The contract: `IWorkflow`, `IWorkflowContext`, `IWorkflowRunner`, `IJournalStore`, `IWorkflowCatalog`, `ITool` and `ICheckableTool`, the tool policies and retry budgets, the journal models, the error codes and the exceptions. Tool authors and store implementers reference only this project, which depends on `Microsoft.Extensions.AI.Abstractions` and nothing else. |
-| `AgentLedger.Core` | The engine: `WorkflowRunner`, the step replay, the tool and model calls with their Polly retry budgets, and the in-memory journal store. |
+| `AgentLedger.Core` | The engine: `WorkflowRunner`, the step replay, the tool and model calls with their Polly retry budgets, the in-memory journal store, and the spans and metrics. |
 | `AgentLedger.Hosting` | Registration in a .NET host through `AddAgentLedger()` and `AddAgentLedgerWorkflow<TWorkflow>()`, the background resumer (`AddAgentLedgerResumer()`) and the startup check of the registered workflows. |
 | `AgentLedger.EntityFrameworkCore` | The PostgreSQL journal store on EF Core and Npgsql, its migrations, `AddAgentLedgerPostgreSql()` and `MigrateAgentLedgerDatabaseAsync()`. |
-| `AgentLedger.Samples.RefundAgent` | An ASP.NET Core host that shows the library on a refund workflow. |
+| `AgentLedger.Samples.RefundAgent` | An ASP.NET Core host that shows the library on a refund workflow: a model reads the request, a tool looks the order up, a person approves large refunds, and a checkable tool pays them. |
+| `AgentLedger.Samples.FakePayments` | The payment API of the sample, in a service of its own: it charges every call, answers late at random, and lists the charges of an idempotency key. |
 | `AgentLedger.CommonTests` | Shared fakes and workflows for the tests; it contains no tests. |
 | `AgentLedger.Core.Tests` | Unit tests, the dependency rules between the projects and the error code checks. |
 | `AgentLedger.Core.IntegrationTests` | Tests against PostgreSQL in a container: the store, its leases, and two hosts that share one database. |
@@ -178,10 +241,68 @@ The script builds the solution and runs every test project. `README.Tests.md` de
 - Never retry a call that is not idempotent; record a timeout as an unknown outcome and check it.
 - Explain every timeout value in a comment.
 - Write commit subjects in the imperative, without a type prefix, and end the body with the issue reference.
-- Update `CHANGELOG.md` in its own commit.
+- Update `CHANGELOG.md` in its own commit, under `## vNext`; the release branch renames that heading to the version, such as `## 0.1.0`, because the release takes its notes from it.
 
 ## Container build
-Not available yet: the sample host gets a Dockerfile together with the crash demo in #5.
+`compose.yaml` runs the sample with everything it needs: the refund agent on `http://localhost:8080`, the fake payment API on `http://localhost:8081`, PostgreSQL for the journal, and the Aspire dashboard with the traces, metrics and logs of both services on `http://localhost:18888`.
+
+```powershell
+docker compose up --detach --build --wait
+```
+
+The demo shop has three orders:
+
+| Order | Total | What a refund shows |
+|-------|-------|---------------------|
+| `order-1001` | 40 EUR | Paid at once, below the approval threshold of 100 EUR. |
+| `order-1002` | 60 EUR | The crash demo: the host crashes right after the payment. |
+| `order-1003` | 450 EUR | Waits for a person to approve it. |
+
+A refund of `order-1003` waits until somebody decides:
+
+```powershell
+$run = Invoke-RestMethod -Method Post http://localhost:8080/refunds -ContentType application/json -Body '{"text":"Please refund 300 EUR for order-1003, the jacket does not fit."}'
+Invoke-RestMethod http://localhost:8080/refunds/$($run.runId)
+Invoke-RestMethod -Method Post http://localhost:8080/refunds/$($run.runId)/approval -ContentType application/json -Body '{"approved":true,"decidedBy":"support@example.com"}'
+```
+
+The fake payment API answers 30% of the charges after the agent gave up, so some refunds show the check of an unknown outcome in their trace: the agent looks the charge up instead of paying again. By default a scripted chat client reads the requests; to use a real model, set `Model__Provider=OpenAi`, `Model__Name` and `Model__ApiKey` on the `refund-agent` service, and `Model__Endpoint` for Ollama, LM Studio or any other OpenAI-compatible endpoint.
+
+### Crash demo
+The script runs the whole demo and fails unless the refund was paid exactly once:
+
+```powershell
+./demo/crash-demo.ps1
+```
+
+By hand, the same steps are:
+
+1. Ask for a refund of `order-1002`. The compose file makes the agent crash right after the payment API answered the charge, before the journal recorded the call, with `Environment.FailFast`, which ends the process like a killed container. The resumer picks the run up within about 10 seconds, so wait until the agent has exited:
+
+   ```powershell
+   $run = Invoke-RestMethod -Method Post http://localhost:8080/refunds -ContentType application/json -Body '{"text":"Please refund 60 EUR for order-1002, the parcel arrived empty."}'
+   while (docker compose ps --status running --quiet refund-agent) { Start-Sleep -Seconds 1 }
+   docker compose ps --all refund-agent
+   ```
+
+2. The payment API holds one charge for the run:
+
+   ```powershell
+   Invoke-RestMethod "http://localhost:8081/charges?idempotencyKey=$($run.runId):pay-refund"
+   ```
+
+3. Start the agent again. Once the lease of the crashed host expires, after at most 30 seconds, its resumer takes the run over within its next look, so within about 40 seconds: the payment step has a started record but no outcome, so the agent checks the payment API, finds the charge and completes the run with it. Wait until the run leaves `Running`:
+
+   ```powershell
+   docker compose start refund-agent
+   do { Start-Sleep -Seconds 2; try { $status = (Invoke-RestMethod http://localhost:8080/refunds/$($run.runId)).status } catch { $status = $null } } while ($null -eq $status -or $status -eq 'Running')
+   Invoke-RestMethod http://localhost:8080/refunds/$($run.runId)
+   Invoke-RestMethod "http://localhost:8081/charges?idempotencyKey=$($run.runId):pay-refund"
+   ```
+
+The run completes with the charge of step 2, and the payment API still holds exactly one charge for it. A real crash works the same way: `docker compose kill refund-agent` in the middle of a refund stops the host without a graceful shutdown, and `docker compose start refund-agent` lets the resumer finish the run. In the dashboard, the trace of the resumed run links to the trace of the request that started it.
+
+`docker compose down --volumes` removes the services and the journal. The schema of the journal changed until 0.1.0 under the same initial migration, so a journal created by an earlier build must be removed this way before the sample runs again.
 
 ## TODOs
 - [x] #1 Solution skeleton, build settings and CI

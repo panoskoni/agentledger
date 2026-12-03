@@ -3,6 +3,7 @@ using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
+using AgentLedger.Core.Diagnostics;
 using AgentLedger.Core.Helpers;
 using AgentLedger.Core.Policies;
 using Microsoft.Extensions.AI;
@@ -22,10 +23,12 @@ namespace AgentLedger.Core.Services;
 /// </remarks>
 internal sealed class WorkflowContext(
     Guid runId,
+    string workflowName,
     IReadOnlyList<StepRecord> recordedSteps,
     IJournalStore journal,
     TimeProvider timeProvider,
     ILogger logger,
+    RunTelemetry telemetry,
     long fencingToken,
     CancellationToken runCancellationToken) : IWorkflowContext
 {
@@ -44,6 +47,12 @@ internal sealed class WorkflowContext(
     private int _stepInProgress;
 
     public Guid RunId { get; } = runId;
+
+    /// <summary>
+    /// The steps this execution replayed from the journal with their final outcome, instead of
+    /// executing them.
+    /// </summary>
+    public int ReplayedSteps { get; private set; }
 
     public Task<TResult> StepAsync<TResult>(string name, Func<CancellationToken, Task<TResult>> action, CancellationToken cancellationToken = default)
     {
@@ -110,6 +119,7 @@ internal sealed class WorkflowContext(
                 tool.Policy.Budget,
                 exception => exception is not ToolRejectedException,
                 jsonOptions: null,
+                StepKind.ToolCall(tool),
                 cancellationToken);
         });
     }
@@ -148,6 +158,7 @@ internal sealed class WorkflowContext(
                 modelBudget,
                 exception => exception is not AgentLedgerException && !IsPermanentHttpFailure(exception),
                 AIJsonUtilities.DefaultOptions,
+                StepKind.Model,
                 cancellationToken));
     }
 
@@ -211,7 +222,7 @@ internal sealed class WorkflowContext(
             // No decision yet: the run waits on, until the decision or the deadline.
             { Status: StepStatus.Waiting, WaitUntil: { } waitUntil } => throw Suspend(slot.Name, waitUntil),
             { } recorded => Task.FromResult(Replay<ApprovalDecision>(recorded)),
-            null => StartWaitingAsync(slot, request, expiresAfter)
+            null => TrackStepAsync(slot, StepKind.Approval, () => StartWaitingAsync(slot, request, expiresAfter))
         });
     }
 
@@ -314,7 +325,7 @@ internal sealed class WorkflowContext(
     {
         return RunStepAsync(name, slot => slot.Recorded is { } recorded
             ? Task.FromResult(Replay<TResult>(recorded))
-            : ExecuteAsync(slot, action, budget: null, shouldRetry: null, jsonOptions: null, cancellationToken));
+            : ExecuteAsync(slot, action, budget: null, shouldRetry: null, jsonOptions: null, StepKind.Step, cancellationToken));
     }
 
     // Steps run one at a time: the position of a step is its place in the order of calls, and two
@@ -344,6 +355,11 @@ internal sealed class WorkflowContext(
                     $"Step {sequence} of run {RunId} is '{stepName}' in the code but '{recorded.Name}' in the journal; the workflow code changed after the run started.");
             }
 
+            if (recorded is { Status: StepStatus.Completed or StepStatus.Failed })
+            {
+                ReplayedSteps++;
+            }
+
             return await run(new StepSlot(sequence, stepName, recorded));
         }
         finally
@@ -354,7 +370,56 @@ internal sealed class WorkflowContext(
 
     // Runs a step that is safe to run again: nothing is written before the action, and the outcome
     // is appended once the action and its retries end.
-    private async Task<TResult> ExecuteAsync<TResult>(
+    private Task<TResult> ExecuteAsync<TResult>(
+        StepSlot slot,
+        Func<CancellationToken, Task<TResult>> action,
+        RetryBudget? budget,
+        Func<Exception, bool>? shouldRetry,
+        JsonSerializerOptions? jsonOptions,
+        StepKind kind,
+        CancellationToken cancellationToken)
+    {
+        // A host that is stopping starts no new step, also when the action would ignore its token.
+        // Recorded steps are still replayed, because a replay runs nothing.
+        runCancellationToken.ThrowIfCancellationRequested();
+
+        return TrackStepAsync(slot, kind, () => ExecuteUntrackedAsync(slot, action, budget, shouldRetry, jsonOptions, cancellationToken));
+    }
+
+    // Records a step that is executed as a span and in the metrics, with how it ended.
+    private async Task<TResult> TrackStepAsync<TResult>(StepSlot slot, StepKind kind, Func<Task<TResult>> step)
+    {
+        using var activity = RunTelemetry.StartStep(slot.Name, slot.Sequence, kind.Name, kind.Tool);
+        var startedAt = timeProvider.GetTimestamp();
+
+        try
+        {
+            var result = await step();
+            telemetry.EndStep(activity, workflowName, kind.Name, RunTelemetry.OutcomeCompleted, timeProvider.GetElapsedTime(startedAt));
+
+            return result;
+        }
+        catch (Exception exception)
+        {
+            var outcome = exception switch
+            {
+                OperationCanceledException => RunTelemetry.OutcomeStopped,
+                StepFailedException => RunTelemetry.OutcomeFailed,
+                ToolOutcomeUnknownException => RunTelemetry.OutcomeUnknown,
+                WorkflowSuspendedException => RunTelemetry.OutcomeWaiting,
+                _ => RunTelemetry.OutcomeError
+            };
+            if (exception is ToolOutcomeUnknownException && kind.Tool is { } tool)
+            {
+                telemetry.CountUnknownOutcome(workflowName, tool.Name);
+            }
+
+            telemetry.EndStep(activity, workflowName, kind.Name, outcome, timeProvider.GetElapsedTime(startedAt), exception);
+            throw;
+        }
+    }
+
+    private async Task<TResult> ExecuteUntrackedAsync<TResult>(
         StepSlot slot,
         Func<CancellationToken, Task<TResult>> action,
         RetryBudget? budget,
@@ -362,10 +427,6 @@ internal sealed class WorkflowContext(
         JsonSerializerOptions? jsonOptions,
         CancellationToken cancellationToken)
     {
-        // A host that is stopping starts no new step, also when the action would ignore its token.
-        // Recorded steps are still replayed, because a replay runs nothing.
-        runCancellationToken.ThrowIfCancellationRequested();
-
         // The action stops with the run as well as with the token of the step, so a workflow that
         // passes no token to a step can still be stopped.
         using var stepCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellationToken, cancellationToken);
@@ -431,15 +492,22 @@ internal sealed class WorkflowContext(
         {
             case { Status: StepStatus.Started } started:
                 // The host stopped in the middle of the call on an earlier attempt, or the store
-                // failed to record its outcome; either way the call may have taken effect.
+                // failed to record its outcome; either way the call may have taken effect. The
+                // settling is work of its own, so it gets a span.
                 var interrupted = new RecordedError(typeof(OperationCanceledException).FullName!, "The call was interrupted before its outcome was recorded.");
-                return await SettleUnknownOutcomeAsync(slot, tool, input, call, started.StartedAt, interrupted, callException: null);
+                return await TrackStepAsync(slot, StepKind.ToolCall(tool), () => SettleUnknownOutcomeAsync(slot, tool, input, call, started.StartedAt, interrupted, callException: null));
             case { } recorded:
                 return Replay<TOutput>(recorded);
         }
 
         runCancellationToken.ThrowIfCancellationRequested();
 
+        return await TrackStepAsync(slot, StepKind.ToolCall(tool), () => CallUnsafeToolOnceAsync(slot, tool, input, call, cancellationToken));
+    }
+
+    // The one call of a tool that is not safe to retry, after its started record.
+    private async Task<TOutput> CallUnsafeToolOnceAsync<TInput, TOutput>(StepSlot slot, ITool<TInput, TOutput> tool, TInput input, ToolCall call, CancellationToken cancellationToken)
+    {
         var startedAt = timeProvider.GetUtcNow();
         var startedRecord = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Started, StartedAt = startedAt, OutputType = JournalSerializer.TypeName<TOutput>() };
         await JournalWriter.WriteAsync(() => journal.AppendStepAsync(startedRecord, fencingToken, CancellationToken.None), $"the start of step '{slot.Name}' of run {RunId}");
@@ -660,4 +728,20 @@ internal sealed class WorkflowContext(
     // The place of one step in the run: its position, its name with the number of a repeat, and the
     // record the journal holds for it already, if any.
     private readonly record struct StepSlot(int Sequence, string Name, StepRecord? Recorded);
+
+    // What a step does, for its span and its metrics: a plain step, a model call, an approval, or a
+    // tool call with the name and the safety of its tool.
+    private readonly record struct StepKind(string Name, (string Name, ToolSafety Safety)? Tool = null)
+    {
+        public static StepKind Step { get; } = new(RunTelemetry.KindStep);
+
+        public static StepKind Model { get; } = new(RunTelemetry.KindModel);
+
+        public static StepKind Approval { get; } = new(RunTelemetry.KindApproval);
+
+        public static StepKind ToolCall<TInput, TOutput>(ITool<TInput, TOutput> tool)
+        {
+            return new StepKind(RunTelemetry.KindTool, (tool.Name, tool.Policy.Safety));
+        }
+    }
 }

@@ -266,6 +266,7 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
             CreatedAt = run.CreatedAt,
             UpdatedAt = run.UpdatedAt,
             WaitUntil = run.WaitUntil,
+            TraceParent = run.TraceParent,
             LeaseOwner = lease?.Owner,
             LeaseExpiresAt = lease?.ExpiresAt,
             FencingToken = lease?.FencingToken ?? 0
@@ -284,7 +285,8 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
             Error = ToError(entity.ErrorType, entity.ErrorMessage),
             CreatedAt = entity.CreatedAt,
             UpdatedAt = entity.UpdatedAt,
-            WaitUntil = entity.WaitUntil
+            WaitUntil = entity.WaitUntil,
+            TraceParent = entity.TraceParent
         };
     }
 

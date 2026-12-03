@@ -10,6 +10,7 @@ internal static class EndpointHandlerExtensions
     public static IServiceCollection AddEndpointHandlers(this IServiceCollection services)
     {
         services.AddSingleton<BaseHandler, HealthHandler>();
+        services.AddSingleton<BaseHandler, RefundsHandler>();
 
         return services;
     }

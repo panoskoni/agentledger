@@ -20,6 +20,11 @@ public interface IJournalStore
     /// <summary>
     /// Stores a new run, with the lease of the host that starts it, if any.
     /// </summary>
+    /// <remarks>
+    /// A run created without a lease has the fencing token 0, and one created with a lease has the
+    /// token of that lease, which the runner sets to 1; the runner reads a token above 1, a run that
+    /// was claimed before, as a resume in its telemetry.
+    /// </remarks>
     /// <param name="run">The run.</param>
     /// <param name="lease">The lease the run is created with; <c>null</c> for a run that a resumer claims later.</param>
     /// <param name="cancellationToken">Stops the write.</param>

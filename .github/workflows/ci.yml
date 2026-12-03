@@ -73,3 +73,49 @@ jobs:
           name: test-results-${{ matrix.os }}-${{ matrix.configuration }}
           path: TestResults/
           if-no-files-found: warn
+
+  pack:
+    name: Pack the libraries
+    runs-on: ubuntu-24.04
+    # A pack takes about a minute; 10 minutes stops a hung run long before the default of 6 hours.
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install the .NET SDK pinned in global.json
+        uses: actions/setup-dotnet@v6.1.0
+        with:
+          global-json-file: global.json
+
+      # Package validation runs in the pack, so a package that would fail on the release tag fails
+      # on the pull request already.
+      - name: Pack the libraries as the release does
+        run: |
+          for project in AgentLedger.Common AgentLedger.Core AgentLedger.Hosting AgentLedger.EntityFrameworkCore; do
+            dotnet pack "$project/$project.csproj" --configuration Release --output artifacts
+          done
+
+  crash-demo:
+    name: Crash demo
+    runs-on: ubuntu-24.04
+    # Builds two images and pulls three, then waits for a lease of 30 seconds to expire; 20 minutes
+    # leaves room for slow pulls and stops a hung demo long before the default of 6 hours.
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Run the crash demo of the README
+        shell: pwsh
+        run: ./demo/crash-demo.ps1
+
+      - name: Show the logs of the services
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Remove the services
+        if: always()
+        run: docker compose down --volumes

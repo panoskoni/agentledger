@@ -6,4 +6,5 @@ namespace AgentLedger.Samples.RefundAgent.Constants;
 internal static class RouteNames
 {
     public const string Health = "/health";
+    public const string Refunds = "/refunds";
 }

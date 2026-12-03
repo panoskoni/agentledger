@@ -1,0 +1,110 @@
+name: Release
+
+# A tag on the release branch publishes the packages: v0.1.0-rc.1 publishes the prerelease
+# 0.1.0-rc.1, and v0.1.0 publishes 0.1.0. See section 14 of docs/DESIGN.md.
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test in Release
+    runs-on: ubuntu-24.04
+    # The tests take a few minutes with the container of the integration tests; 20 minutes stops a
+    # hung job long before the default of 6 hours.
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install the .NET SDK pinned in global.json
+        uses: actions/setup-dotnet@v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build and run the tests in Release
+        run: bash run-tests.sh Release
+
+  # The tests run in their own job, without the tokens that publish, so code that runs in a test
+  # never holds them.
+  publish:
+    name: Pack and publish
+    needs: test
+    runs-on: ubuntu-24.04
+    # Packing and pushing take a few minutes; 15 minutes stops a hung push long before the default
+    # of 6 hours.
+    timeout-minutes: 15
+
+    # The environment needs the approval of the owner, so no package ships without a person
+    # looking at it, and the nuget.org trust policy accepts only this environment.
+    environment: release
+
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the .NET SDK pinned in global.json
+        uses: actions/setup-dotnet@v6.1.0
+        with:
+          global-json-file: global.json
+
+      # The notes are the section of the version in the changelog, which a release candidate shares
+      # with its release; the release branch renames "## vNext" to the version. Read first, so a
+      # missing section stops the release before anything is published.
+      - name: Read the release notes from the changelog
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v heading="## ${version%%-*}" '$0 == heading { found = 1; next } /^## / && found { exit } found { print }' CHANGELOG.md > release-notes.md
+          if [[ ! -s release-notes.md ]]; then
+            echo "::error::CHANGELOG.md has no section '## ${version%%-*}'; rename '## vNext' on the release branch."
+            exit 1
+          fi
+
+      # The version is the tag without its "v"; the libraries are packed by name, because the web
+      # samples are not packages.
+      - name: Pack the libraries with the version of the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for project in AgentLedger.Common AgentLedger.Core AgentLedger.Hosting AgentLedger.EntityFrameworkCore; do
+            dotnet pack "$project/$project.csproj" --configuration Release --output artifacts "-p:Version=$version"
+          done
+
+      # Trusted publishing: nuget.org trusts this repository, workflow and environment, and hands out
+      # an API key that lasts one hour, so no key is stored anywhere.
+      - name: Log in to nuget.org
+        id: login
+        uses: NuGet/login@v1.2.0
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      # A version on nuget.org can never be pushed twice, so a run after a push that failed halfway
+      # skips the packages that are there already.
+      - name: Push the packages and their symbols
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      # A version with a suffix is a prerelease. A run again after a failure updates the files of a
+      # release that exists already.
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
+          else
+            prerelease=""
+            if [[ "$version" == *-* ]]; then prerelease="--prerelease"; fi
+            gh release create "$GITHUB_REF_NAME" artifacts/* --title "$version" --notes-file release-notes.md $prerelease
+          fi
