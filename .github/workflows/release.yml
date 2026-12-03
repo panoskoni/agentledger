@@ -23,8 +23,21 @@ jobs:
     timeout-minutes: 20
 
     steps:
+      # The whole history and every branch, so the next step can tell where the tagged commit is.
       - name: Check out the repository
         uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Only an admin may create a v* tag, but a tag can still point at any commit. A release comes
+      # from main or a release branch, so a tag anywhere else stops here, before the tests and the
+      # approval.
+      - name: Check that the tag is on main or a release branch
+        run: |
+          if ! git branch --remotes --contains "$GITHUB_SHA" | grep -qE '^\s*origin/(main|release/.+)$'; then
+            echo "::error::$GITHUB_REF_NAME points at $GITHUB_SHA, which is on neither main nor a release branch."
+            exit 1
+          fi
 
       - name: Install the .NET SDK pinned in global.json
         uses: actions/setup-dotnet@v6.1.0
