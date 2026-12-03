@@ -63,17 +63,18 @@ Why not Temporal or Azure Durable Functions? Each brings a server or a hosting m
 
 ## Architecture
 ```mermaid
-flowchart LR
-    caller["Caller<br/>controller or message handler"] -- "StartAsync, EnqueueAsync,<br/>DecideAsync, SettleOutcomeAsync" --> runner
-    resumer["WorkflowResumer<br/>AgentLedger.Hosting"] -- "claims runs under a lease<br/>and resumes them" --> runner
+flowchart TB
+    caller["Caller<br/>controller or message handler"]
+    resumer["WorkflowResumer<br/>AgentLedger.Hosting"]
     subgraph core["AgentLedger.Core"]
         runner["WorkflowRunner"] --> context["WorkflowContext<br/>replays recorded steps,<br/>journals new ones"]
     end
+    caller -- "StartAsync, EnqueueAsync,<br/>DecideAsync, SettleOutcomeAsync" --> runner
+    resumer -- "claims runs under a lease<br/>and resumes them" --> runner
     context -- "CallModelAsync" --> model["IChatClient"]
     context -- "CallToolAsync" --> tools["ITool, ICheckableTool"]
-    context -- "WaitForApprovalAsync" --> journal
-    runner <--> journal[("IJournalStore<br/>in memory or PostgreSQL")]
-    context <--> journal
+    context -- "steps and<br/>WaitForApprovalAsync" --> journal[("IJournalStore<br/>in memory or PostgreSQL")]
+    runner <--> journal
     core -. "spans and metrics" .-> otel["OpenTelemetry"]
 ```
 

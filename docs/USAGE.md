@@ -278,19 +278,26 @@ The portal on `http://localhost:8082` shows the refunds to the people they belon
 
 ```mermaid
 sequenceDiagram
-    participant Browser as Browser<br/>React app
-    participant Bff as Portal<br/>Duende BFF
+    autonumber
+    participant Browser as Browser (React app)
+    participant Bff as Portal (Duende BFF)
     participant Idp as Demo IdentityServer
     participant Agent as Refund agent
-    Browser->>Bff: /bff/login
-    Bff->>Idp: authorization code with PKCE
-    Idp-->>Bff: code, then tokens
-    Note over Bff: tokens stay in the server-side session;<br/>the browser gets a session cookie only
-    Browser->>Bff: /api/refunds with X-CSRF: 1 and the cookie
-    Bff->>Agent: /refunds with the user's access token
-    Agent-->>Browser: only the caller's own refunds
-    Browser->>Bff: /api/summary, before sign-in
-    Bff->>Agent: /refunds/summary with a client credentials token
+    Note over Browser,Agent: Sign-in
+    Browser->>Bff: GET /bff/login
+    Bff->>Idp: Authorization code with PKCE
+    Idp-->>Bff: Code, then tokens
+    Note over Bff: Tokens stay in the server-side session.<br/>The browser holds only a session cookie.
+    Note over Browser,Agent: The refunds of the signed-in user
+    Browser->>Bff: GET /api/refunds (cookie, X-CSRF: 1)
+    Bff->>Agent: GET /refunds (user access token)
+    Agent-->>Bff: Only the caller's own refunds
+    Bff-->>Browser: Refunds
+    Note over Browser,Agent: Counts on the landing page, before sign-in
+    Browser->>Bff: GET /api/summary
+    Bff->>Agent: GET /refunds/summary (client credentials token)
+    Agent-->>Bff: Counts
+    Bff-->>Browser: Counts
 ```
 
 - **Backend for frontend:** `AgentLedger.Samples.Portal` serves the React app and handles the sign-in with Duende BFF. The access token never reaches the browser; the app sends `X-CSRF: 1` with every call, which a cross-site form or link cannot send, and the session cookie is SameSite Strict.
