@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
@@ -6,7 +7,6 @@ using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Workflows;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
-using System.Diagnostics.Metrics;
 using AgentLedger.Hosting.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;

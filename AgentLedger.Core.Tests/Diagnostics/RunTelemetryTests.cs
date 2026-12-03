@@ -319,6 +319,39 @@ public sealed class RunTelemetryTests : IDisposable
         resumes.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags["agentledger.resume.trigger"].ShouldBe("caller");
     }
 
+    // A caller that stops a resume, such as a host that shuts down, is not a lost lease: the caller
+    // must get its cancellation back, and the span must say the execution stopped.
+    [Fact]
+    public async Task ResumeAsync_WhenTheCallerStopsIt_ShouldRecordAStopNotALostLease()
+    {
+        // Arrange
+        using var leasesLost = new MetricCollector<long>(_metrics.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.lease.lost");
+        using var hostStopping = new CancellationTokenSource();
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workflow = new DelegateWorkflow<int, int>(WorkflowName, async (context, _, token) =>
+            await context.StepAsync("wait-for-the-model", async stepToken =>
+            {
+                stepEntered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, stepToken);
+                return 1;
+            }, token));
+        _catalog.Add(workflow);
+        var runId = await _sut.EnqueueAsync(workflow, 1, TestToken);
+        using var trace = _spans.StartTrace();
+        var resume = _sut.ResumeAsync(runId, hostStopping.Token);
+        await stepEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+
+        // Act
+        await hostStopping.CancelAsync();
+
+        // Assert
+        await Should.ThrowAsync<OperationCanceledException>(() => resume.WaitAsync(TimeSpan.FromSeconds(30), TestToken));
+        var runSpan = _spans.SpansOf(trace.TraceId).Single(span => span.DisplayName == $"invoke_workflow {WorkflowName}");
+        runSpan.GetTagItem("agentledger.run.outcome").ShouldBe("Stopped");
+        runSpan.Status.ShouldBe(ActivityStatusCode.Unset);
+        leasesLost.GetMeasurementSnapshot().ShouldBeEmpty();
+    }
+
     // A failed step is replayed like a completed one: the workflow gets the same failure without
     // executing the step, so it counts as replayed.
     [Fact]
