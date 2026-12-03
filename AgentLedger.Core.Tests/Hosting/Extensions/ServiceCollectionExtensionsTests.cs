@@ -211,7 +211,7 @@ public class ServiceCollectionExtensionsTests
         var runId = Guid.CreateVersion7(s_startTime);
         await provider.GetRequiredService<IJournalStore>().CreateRunAsync(
             new WorkflowRun { RunId = runId, WorkflowName = ScopedWorkflow.WorkflowName, InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime },
-            TestToken);
+            cancellationToken: TestToken);
 
         // Act
         var run = await provider.GetRequiredService<IWorkflowRunner>().ResumeAsync(runId, TestToken);

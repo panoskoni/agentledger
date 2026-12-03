@@ -5,6 +5,7 @@ using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
 using AgentLedger.Core.Helpers;
+using AgentLedger.Core.Options;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -13,63 +14,92 @@ namespace AgentLedger.Core.Services;
 /// <summary>
 /// Starts and resumes workflow runs on top of the journal.
 /// </summary>
-public class WorkflowRunner(
-    IJournalStore journal,
-    IWorkflowCatalog catalog,
-    TimeProvider timeProvider,
-    ILogger<WorkflowRunner>? logger = null) : IWorkflowRunner
+/// <remarks>
+/// The runner executes a run only under a lease on it, renews the lease while the run executes and
+/// releases it at the end, so two hosts that share a store never execute one run at the same time.
+/// </remarks>
+public class WorkflowRunner : IWorkflowRunner
 {
     private static readonly MethodInfo s_resumeTypedMethod =
         typeof(WorkflowRunner).GetMethod(nameof(ResumeTypedAsync), BindingFlags.NonPublic | BindingFlags.Instance)!;
 
-    // Logging is optional: a host that registers no logging gets a runner that logs nothing.
-    private readonly ILogger _logger = logger ?? NullLogger<WorkflowRunner>.Instance;
+    private readonly IJournalStore _journal;
+    private readonly IWorkflowCatalog _catalog;
+    private readonly TimeProvider _timeProvider;
+    private readonly ILogger _logger;
+    private readonly WorkflowRunnerOptions _options;
 
-    // The runs this runner executes right now. Two callers that execute one run at once would both
-    // run its next step, so the second caller is refused until runs get leases across hosts.
+    // The runs this runner executes right now. The lease keeps other hosts away; this keeps two
+    // callers in this process apart before either of them holds the lease.
     private readonly ConcurrentDictionary<Guid, byte> _activeRuns = new();
+
+    /// <param name="journal">The store of the runs.</param>
+    /// <param name="catalog">Finds the workflow of a stored run.</param>
+    /// <param name="timeProvider">The clock of the steps and the leases.</param>
+    /// <param name="logger">Optional: a host that registers no logging gets a runner that logs nothing.</param>
+    /// <param name="options">Optional: the lease settings; <c>null</c> for the defaults.</param>
+    public WorkflowRunner(
+        IJournalStore journal,
+        IWorkflowCatalog catalog,
+        TimeProvider timeProvider,
+        ILogger<WorkflowRunner>? logger = null,
+        WorkflowRunnerOptions? options = null)
+    {
+        _journal = journal;
+        _catalog = catalog;
+        _timeProvider = timeProvider;
+        _logger = logger ?? NullLogger<WorkflowRunner>.Instance;
+        _options = options ?? new WorkflowRunnerOptions();
+
+        if (_options.HeartbeatInterval <= TimeSpan.Zero || _options.HeartbeatInterval >= _options.LeaseDuration)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"The heartbeat interval must be positive and shorter than the lease duration of {_options.LeaseDuration}, but it is {_options.HeartbeatInterval}.");
+        }
+
+        Owner = _options.Owner ?? $"{Environment.MachineName}/{Guid.CreateVersion7(timeProvider.GetUtcNow()):N}";
+    }
+
+    /// <summary>
+    /// The name this runner claims runs under.
+    /// </summary>
+    internal string Owner { get; }
+
+    /// <summary>
+    /// How long a lease of this runner lasts without a renewal.
+    /// </summary>
+    internal TimeSpan LeaseDuration => _options.LeaseDuration;
 
     public async Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workflow);
         ArgumentException.ThrowIfNullOrWhiteSpace(workflow.Name);
+        await EnsureRegisteredAsync(workflow, cancellationToken);
 
-        // A run is resumed by the class the catalog finds under its name, so a workflow that the
-        // catalog does not know, or knows as another class, is not started: its run could never be
-        // resumed, or would be resumed by other code with an input of another type.
-        var registeredType = await catalog.FindWorkflowTypeAsync(workflow.Name, cancellationToken);
-        if (registeredType != workflow.GetType())
-        {
-            throw new AgentLedgerException(
-                ErrorCodes.WorkflowNotRegistered,
-                registeredType is null
-                    ? $"No workflow is registered under the name '{workflow.Name}', so a run of {workflow.GetType().Name} could not be resumed; register it before starting runs."
-                    : $"The name '{workflow.Name}' is registered for {registeredType.Name}, not {workflow.GetType().Name}, so a run of it would be resumed by another class.");
-        }
+        var run = CreateRun(workflow, input);
+        var lease = new RunLease { RunId = run.RunId, Owner = Owner, FencingToken = 1, ExpiresAt = run.CreatedAt + _options.LeaseDuration };
 
-        var now = timeProvider.GetUtcNow();
-        var run = new WorkflowRun
-        {
-            RunId = Guid.CreateVersion7(now),
-            WorkflowName = workflow.Name,
-            InputJson = JournalSerializer.Serialize(input),
-            Status = RunStatus.Running,
-            CreatedAt = now,
-            UpdatedAt = now
-        };
-
-        // Claimed before the run is stored, so no caller can resume it before this one executes it.
-        Claim(run.RunId);
+        // Claimed before the run is stored, and stored with the lease of this runner, so no caller
+        // and no resumer can take the run before this one executes it.
+        ClaimLocally(run.RunId);
         try
         {
-            await journal.CreateRunAsync(run, cancellationToken);
+            await _journal.CreateRunAsync(run, lease, cancellationToken);
             _logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
 
-            await ExecuteAsync(workflow, run, input, recordedSteps: [], cancellationToken);
+            await RunUnderLeaseAsync(
+                lease,
+                async token =>
+                {
+                    await ExecuteAsync(workflow, run, input, recordedSteps: [], lease.FencingToken, token);
+                    return true;
+                },
+                cancellationToken);
         }
         finally
         {
-            Release(run.RunId);
+            ReleaseLocally(run.RunId);
         }
 
         return run.RunId;
@@ -79,23 +109,88 @@ public class WorkflowRunner(
     {
         // Claimed before the run is read, so a run that another caller finished meanwhile is read in
         // its final state and returned as it is.
-        Claim(runId);
+        ClaimLocally(runId);
         try
         {
-            return await ResumeClaimedAsync(runId, cancellationToken);
+            var run = await _journal.GetRunAsync(runId, cancellationToken)
+                ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
+
+            if (run.Status is not RunStatus.Running)
+            {
+                return run;
+            }
+
+            var lease = await _journal.TryClaimRunAsync(runId, Owner, _timeProvider.GetUtcNow(), _options.LeaseDuration, cancellationToken)
+                ?? throw new AgentLedgerException(
+                    ErrorCodes.RunAlreadyActive,
+                    $"Run {runId} is executing under the lease of another host; it can be resumed once that lease ends.");
+
+            return await ResumeUnderLeaseAsync(lease, cancellationToken);
         }
         finally
         {
-            Release(runId);
+            ReleaseLocally(runId);
         }
     }
 
     public Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)
     {
-        return journal.GetRunAsync(runId, cancellationToken);
+        return _journal.GetRunAsync(runId, cancellationToken);
     }
 
-    private void Claim(Guid runId)
+    /// <summary>
+    /// Resumes a run that a resumer claimed already.
+    /// </summary>
+    internal async Task<WorkflowRun?> ResumeClaimedAsync(RunLease lease, CancellationToken cancellationToken)
+    {
+        if (!_activeRuns.TryAdd(lease.RunId, 0))
+        {
+            // A caller of this runner is executing the run already, under its own lease.
+            return null;
+        }
+
+        try
+        {
+            return await ResumeUnderLeaseAsync(lease, cancellationToken);
+        }
+        finally
+        {
+            ReleaseLocally(lease.RunId);
+        }
+    }
+
+    // A run is resumed by the class the catalog finds under its name, so a workflow that the catalog
+    // does not know, or knows as another class, is not started: its run could never be resumed, or
+    // would be resumed by other code with an input of another type.
+    private async Task EnsureRegisteredAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, CancellationToken cancellationToken)
+    {
+        var registeredType = await _catalog.FindWorkflowTypeAsync(workflow.Name, cancellationToken);
+        if (registeredType != workflow.GetType())
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.WorkflowNotRegistered,
+                registeredType is null
+                    ? $"No workflow is registered under the name '{workflow.Name}', so a run of {workflow.GetType().Name} could not be resumed; register it before starting runs."
+                    : $"The name '{workflow.Name}' is registered for {registeredType.Name}, not {workflow.GetType().Name}, so a run of it would be resumed by another class.");
+        }
+    }
+
+    private WorkflowRun CreateRun<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input)
+    {
+        var now = _timeProvider.GetUtcNow();
+
+        return new WorkflowRun
+        {
+            RunId = Guid.CreateVersion7(now),
+            WorkflowName = workflow.Name,
+            InputJson = JournalSerializer.Serialize(input),
+            Status = RunStatus.Running,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+    }
+
+    private void ClaimLocally(Guid runId)
     {
         if (!_activeRuns.TryAdd(runId, 0))
         {
@@ -105,15 +200,22 @@ public class WorkflowRunner(
         }
     }
 
-    private void Release(Guid runId)
+    private void ReleaseLocally(Guid runId)
     {
         _activeRuns.TryRemove(runId, out _);
     }
 
-    private async Task<WorkflowRun> ResumeClaimedAsync(Guid runId, CancellationToken cancellationToken)
+    private Task<WorkflowRun> ResumeUnderLeaseAsync(RunLease lease, CancellationToken cancellationToken)
     {
-        var run = await journal.GetRunAsync(runId, cancellationToken)
-            ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
+        return RunUnderLeaseAsync(lease, token => ExecuteStoredRunAsync(lease, token), cancellationToken);
+    }
+
+    private async Task<WorkflowRun> ExecuteStoredRunAsync(RunLease lease, CancellationToken cancellationToken)
+    {
+        // Read again under the lease, because another host may have finished the run between the
+        // first read and the claim.
+        var run = await _journal.GetRunAsync(lease.RunId, cancellationToken)
+            ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {lease.RunId}.");
 
         if (run.Status is not RunStatus.Running)
         {
@@ -121,13 +223,13 @@ public class WorkflowRunner(
         }
 
         // Disposed when the execution ends, together with the services the workflow was created with.
-        await using var workflowScope = await catalog.CreateWorkflowScopeAsync(run.WorkflowName, cancellationToken)
+        await using var workflowScope = await _catalog.CreateWorkflowScopeAsync(run.WorkflowName, cancellationToken)
             ?? throw new AgentLedgerException(
                 ErrorCodes.WorkflowNotRegistered,
-                $"No workflow is registered under the name '{run.WorkflowName}', so run {runId} cannot be resumed.");
+                $"No workflow is registered under the name '{run.WorkflowName}', so run {run.RunId} cannot be resumed.");
         var workflow = workflowScope.Workflow;
 
-        var recordedSteps = await journal.GetStepsAsync(runId, cancellationToken);
+        var recordedSteps = await _journal.GetStepsAsync(run.RunId, cancellationToken);
         _logger.LogInformation(
             "Resuming run {RunId} of workflow {WorkflowName} after {StepCount} recorded steps.",
             run.RunId,
@@ -138,18 +240,98 @@ public class WorkflowRunner(
         // execution is entered through reflection, once per resume.
         var workflowInterface = WorkflowTypes.GetWorkflowInterface(workflow.GetType());
         var resume = s_resumeTypedMethod.MakeGenericMethod(workflowInterface.GetGenericArguments());
-        await (Task)resume.Invoke(this, [workflow, run, recordedSteps, cancellationToken])!;
+        await (Task)resume.Invoke(this, [workflow, run, recordedSteps, lease.FencingToken, cancellationToken])!;
 
-        return (await journal.GetRunAsync(runId, cancellationToken))!;
+        return (await _journal.GetRunAsync(run.RunId, cancellationToken))!;
+    }
+
+    // Runs the work on a run while a heartbeat renews the lease, and releases the lease at the end.
+    // A lease that another host took over stops the work, because every write would be refused.
+    private async Task<T> RunUnderLeaseAsync<T>(RunLease lease, Func<CancellationToken, Task<T>> work, CancellationToken cancellationToken)
+    {
+        using var leaseLost = new CancellationTokenSource();
+        using var heartbeatStop = new CancellationTokenSource();
+        using var workCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, leaseLost.Token);
+        var heartbeat = KeepLeaseAsync(lease, leaseLost, heartbeatStop.Token);
+
+        try
+        {
+            return await work(workCancellation.Token);
+        }
+        catch (OperationCanceledException exception) when (leaseLost.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.LeaseLost,
+                $"The lease of {Owner} on run {lease.RunId} was taken over by another host, which continues the run.",
+                exception);
+        }
+        finally
+        {
+            await heartbeatStop.CancelAsync();
+            await heartbeat;
+            await ReleaseLeaseAsync(lease);
+        }
+    }
+
+    private async Task KeepLeaseAsync(RunLease lease, CancellationTokenSource leaseLost, CancellationToken stop)
+    {
+        var current = lease;
+
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(_options.HeartbeatInterval, _timeProvider, stop);
+
+                RunLease? renewed;
+                try
+                {
+                    renewed = await _journal.RenewLeaseAsync(current, _timeProvider.GetUtcNow(), _options.LeaseDuration, stop);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    // A store that fails for a moment is tried again at the next heartbeat; the lease
+                    // counts as lost only once it expired without a renewal.
+                    _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be renewed; it expires at {ExpiresAt}.", Owner, lease.RunId, current.ExpiresAt);
+                    renewed = _timeProvider.GetUtcNow() < current.ExpiresAt ? current : null;
+                }
+
+                if (renewed is null)
+                {
+                    _logger.LogWarning("The lease of {Owner} on run {RunId} was lost; this runner stops executing the run.", Owner, lease.RunId);
+                    await leaseLost.CancelAsync();
+                    return;
+                }
+
+                current = renewed;
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            // The work ended, so the lease needs no more renewals.
+        }
+    }
+
+    // Best effort: a lease that cannot be released expires on its own.
+    private async Task ReleaseLeaseAsync(RunLease lease)
+    {
+        try
+        {
+            await _journal.ReleaseLeaseAsync(lease, CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be released; it expires at {ExpiresAt}.", Owner, lease.RunId, lease.ExpiresAt);
+        }
     }
 
     // Async, so an input that cannot be read fails the returned task instead of throwing inside the
     // reflection call, which would wrap the exception in a TargetInvocationException.
-    private async Task ResumeTypedAsync<TInput, TOutput>(object workflow, WorkflowRun run, IReadOnlyList<StepRecord> recordedSteps, CancellationToken cancellationToken)
+    private async Task ResumeTypedAsync<TInput, TOutput>(object workflow, WorkflowRun run, IReadOnlyList<StepRecord> recordedSteps, long fencingToken, CancellationToken cancellationToken)
     {
         var input = JournalSerializer.Deserialize<TInput>(run.InputJson, $"the input of run {run.RunId}");
 
-        await ExecuteAsync((IWorkflow<TInput, TOutput>)workflow, run, input, recordedSteps, cancellationToken);
+        await ExecuteAsync((IWorkflow<TInput, TOutput>)workflow, run, input, recordedSteps, fencingToken, cancellationToken);
     }
 
     private async Task ExecuteAsync<TInput, TOutput>(
@@ -157,9 +339,10 @@ public class WorkflowRunner(
         WorkflowRun run,
         TInput input,
         IReadOnlyList<StepRecord> recordedSteps,
+        long fencingToken,
         CancellationToken cancellationToken)
     {
-        var context = new WorkflowContext(run.RunId, recordedSteps, journal, timeProvider, _logger, cancellationToken);
+        var context = new WorkflowContext(run.RunId, recordedSteps, _journal, _timeProvider, _logger, fencingToken, cancellationToken);
         WorkflowRun finished;
         Exception? failure = null;
 
@@ -169,13 +352,14 @@ public class WorkflowRunner(
             context.ThrowIfAnOutcomeIsUnknown();
             context.EnsureEveryRecordedStepWasReplayed();
 
-            finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), UpdatedAt = timeProvider.GetUtcNow() };
+            finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), UpdatedAt = _timeProvider.GetUtcNow() };
         }
         catch (Exception exception) when (cancellationToken.IsCancellationRequested && exception is not AgentLedgerException)
         {
-            // The host is stopping. Nothing is marked failed while it stops, because an error during
-            // a shutdown is often caused by the shutdown itself; the run stays running, and the next
-            // resume continues after its last recorded step and decides.
+            // The host is stopping, or another host took over the lease. Nothing is marked failed
+            // while it stops, because an error during a shutdown is often caused by the shutdown
+            // itself; the run stays running, and the next resume continues after its last recorded
+            // step and decides.
             _logger.LogInformation("Run {RunId} of workflow {WorkflowName} stopped before it finished; it resumes after its last recorded step.", run.RunId, run.WorkflowName);
             if (exception is OperationCanceledException)
             {
@@ -190,23 +374,23 @@ public class WorkflowRunner(
             // it. The run stops instead of calling the tool again; a person settles the outcome.
             // The context remembers the outcome, so a workflow that caught the exception, wrapped
             // it or threw another one still ends here.
-            finished = run with { Status = RunStatus.OutcomeUnknown, Error = unknownOutcome.Error, UpdatedAt = timeProvider.GetUtcNow() };
+            finished = run with { Status = RunStatus.OutcomeUnknown, Error = unknownOutcome.Error, UpdatedAt = _timeProvider.GetUtcNow() };
             failure = unknownOutcome;
         }
         catch (Exception exception) when (exception is not AgentLedgerException)
         {
             // Only the code of the workflow gets here: a step that failed or the workflow itself.
             // A failed workflow is a normal outcome, so it is recorded on the run and not thrown.
-            // A journal mismatch, a conflict with another writer and a store that fails are
-            // AgentLedgerExceptions instead: they pass on and the run stays running, so it can be
-            // resumed once the cause is fixed.
+            // A journal mismatch, a conflict with another writer, a lost lease and a store that
+            // fails are AgentLedgerExceptions instead: they pass on and the run stays running, so
+            // it can be resumed once the cause is fixed.
             var error = exception is StepFailedException stepFailure ? stepFailure.Error : RecordedError.From(exception);
-            finished = run with { Status = RunStatus.Failed, Error = error, UpdatedAt = timeProvider.GetUtcNow() };
+            finished = run with { Status = RunStatus.Failed, Error = error, UpdatedAt = _timeProvider.GetUtcNow() };
             failure = exception;
         }
 
         // CancellationToken.None, because the outcome must be stored even when the host is stopping.
-        await JournalWriter.WriteAsync(() => journal.UpdateRunAsync(finished, CancellationToken.None), $"the outcome of run {run.RunId}");
+        await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(finished, fencingToken, CancellationToken.None), $"the outcome of run {run.RunId}");
 
         if (failure is null)
         {

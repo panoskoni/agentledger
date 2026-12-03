@@ -26,6 +26,7 @@ internal sealed class WorkflowContext(
     IJournalStore journal,
     TimeProvider timeProvider,
     ILogger logger,
+    long fencingToken,
     CancellationToken runCancellationToken) : IWorkflowContext
 {
     private const string ReservedPrefix = "agentledger:";
@@ -374,14 +375,14 @@ internal sealed class WorkflowContext(
             // be written even when the host is stopping.
             var error = RecordedError.From(exception);
             var failed = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Failed, Error = error, StartedAt = startedAt, CompletedAt = timeProvider.GetUtcNow() };
-            await JournalWriter.WriteAsync(() => journal.AppendStepAsync(failed, CancellationToken.None), $"the failure of step '{slot.Name}' of run {RunId}");
+            await JournalWriter.WriteAsync(() => journal.AppendStepAsync(failed, fencingToken, CancellationToken.None), $"the failure of step '{slot.Name}' of run {RunId}");
             throw new StepFailedException(slot.Name, error, exception);
         }
 
         // CancellationToken.None, because a step that finished must be recorded even when the host
         // is stopping; otherwise it would run again on resume.
         var completed = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Completed, ResultJson = resultJson, StartedAt = startedAt, CompletedAt = timeProvider.GetUtcNow() };
-        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(completed, CancellationToken.None), $"step '{slot.Name}' of run {RunId}");
+        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(completed, fencingToken, CancellationToken.None), $"step '{slot.Name}' of run {RunId}");
 
         return result;
     }
@@ -408,7 +409,7 @@ internal sealed class WorkflowContext(
 
         var startedAt = timeProvider.GetUtcNow();
         var startedRecord = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Started, StartedAt = startedAt };
-        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(startedRecord, CancellationToken.None), $"the start of step '{slot.Name}' of run {RunId}");
+        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(startedRecord, fencingToken, CancellationToken.None), $"the start of step '{slot.Name}' of run {RunId}");
 
         using var stepCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellationToken, cancellationToken);
         TOutput output;
@@ -543,7 +544,7 @@ internal sealed class WorkflowContext(
     {
         var step = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = status, ResultJson = resultJson, Error = error, StartedAt = startedAt, CompletedAt = timeProvider.GetUtcNow() };
 
-        return JournalWriter.WriteAsync(() => journal.CompleteStepAsync(step, CancellationToken.None), $"the outcome of step '{slot.Name}' of run {RunId}");
+        return JournalWriter.WriteAsync(() => journal.CompleteStepAsync(step, fencingToken, CancellationToken.None), $"the outcome of step '{slot.Name}' of run {RunId}");
     }
 
     private TResult Replay<TResult>(StepRecord recorded, JsonSerializerOptions? jsonOptions = null)

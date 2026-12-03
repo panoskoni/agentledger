@@ -4,6 +4,7 @@ using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
 using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Workflows;
+using AgentLedger.Core.Options;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -17,6 +18,7 @@ public class WorkflowRunnerTests
     private const int StepCount = 5;
 
     private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+    private static readonly WorkflowRunnerOptions s_runnerOptions = new() { Owner = "this-host" };
 
     private readonly InMemoryJournalStore _journal = new();
     private readonly FakeTimeProvider _timeProvider = new(s_startTime);
@@ -151,6 +153,130 @@ public class WorkflowRunnerTests
         // Assert
         (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
+    // A run that ended must be free at once, so nobody waits for its lease to expire.
+    [Fact]
+    public async Task StartAsync_WhenTheRunEnds_ShouldReleaseItsLease()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, StepCount, TestToken);
+
+        // Assert
+        (await _journal.TryClaimRunAsync(runId, "another-host", s_startTime, TimeSpan.FromSeconds(30), TestToken)).ShouldNotBeNull();
+    }
+
+    // Another host that took the lease over while a step ran owns the run now; this runner must
+    // not record the step, and must say why it stopped.
+    [Fact]
+    public async Task StartAsync_WhenAnotherHostTakesOverTheLease_ShouldThrowLeaseLostWithoutRecordingTheStep()
+    {
+        // Arrange
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("taken-over", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("slow-step", async _ =>
+            {
+                // Another host, whose clock says the lease expired, claims the run meanwhile.
+                await _journal.TryClaimRunAsync(context.RunId, "another-host", s_startTime.AddMinutes(5), TimeSpan.FromSeconds(30), TestToken);
+                return 1;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, 1, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // A step can take longer than a lease; the heartbeat must renew the lease meanwhile, or another
+    // host would take the run over while it is healthy.
+    [Fact]
+    public async Task StartAsync_WhileAStepRuns_ShouldRenewTheLease()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("long-step", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-the-model", _ =>
+            {
+                stepEntered.SetResult();
+                return release.Task;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+
+        // Act
+        _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
+        var renewed = await journal.FirstRenewal.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+
+        // Assert
+        renewed.ShouldNotBeNull().ExpiresAt.ShouldBe(s_startTime + s_runnerOptions.HeartbeatInterval + s_runnerOptions.LeaseDuration);
+        (await _journal.TryClaimRunAsync(runId, "another-host", s_startTime + s_runnerOptions.LeaseDuration, s_runnerOptions.LeaseDuration, TestToken)).ShouldBeNull();
+        release.SetResult(1);
+        await start;
+    }
+
+    // A heartbeat that finds the lease taken over must stop the run at once, so this host does not
+    // keep calling tools for a run that another host now executes.
+    [Fact]
+    public async Task StartAsync_WhenTheHeartbeatFindsTheLeaseTakenOver_ShouldStopWithLeaseLost()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("stopped-by-heartbeat", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-the-model", async stepToken =>
+            {
+                stepEntered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, stepToken);
+                return 1;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+        await _journal.TryClaimRunAsync(runId, "another-host", s_startTime.AddMinutes(5), s_runnerOptions.LeaseDuration, TestToken);
+
+        // Act
+        _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => start.WaitAsync(TimeSpan.FromSeconds(30), TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
+    // A heartbeat that is not shorter than the lease could never keep it, so the runner must refuse
+    // such options at once.
+    [Fact]
+    public void Constructor_GivenAHeartbeatAsLongAsTheLease_ShouldThrowArgumentOutOfRangeException()
+    {
+        // Arrange
+        var options = new WorkflowRunnerOptions { LeaseDuration = TimeSpan.FromSeconds(30), HeartbeatInterval = TimeSpan.FromSeconds(30) };
+
+        // Act & Assert
+        Should.Throw<ArgumentOutOfRangeException>(() => new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, options));
     }
 
     // A run that no host can find again could never be resumed, so it must not even start.
@@ -317,6 +443,23 @@ public class WorkflowRunnerTests
         (await sut.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
     }
 
+    // A run that another host executes under a live lease must not be executed here as well.
+    [Fact]
+    public async Task ResumeAsync_GivenARunUnderTheLeaseOfAnotherHost_ShouldThrowRunAlreadyActive()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 2);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        await _journal.TryClaimRunAsync(workflow.LastRunId, "another-host", s_startTime, TimeSpan.FromSeconds(30), TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(workflow.LastRunId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunAlreadyActive);
+        _counter.CountOf(2).ShouldBe(0);
+    }
+
     // An unknown id is a caller mistake and must say so, instead of looking like an empty run.
     [Fact]
     public async Task ResumeAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
@@ -336,7 +479,7 @@ public class WorkflowRunnerTests
     {
         // Arrange
         var runId = Guid.CreateVersion7(s_startTime);
-        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = CountingWorkflow.WorkflowName, InputJson = "\"five\"", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, TestToken);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = CountingWorkflow.WorkflowName, InputJson = "\"five\"", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
         _catalog.Add(new CountingWorkflow(_counter, CrashPlan.Never));
 
         // Act & Assert
@@ -408,8 +551,8 @@ public class WorkflowRunnerTests
         // Arrange
         var runId = Guid.CreateVersion7(s_startTime);
         var recordedError = new RecordedError("Example.PaymentDeclinedException", "The card was declined.");
-        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "charging", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, TestToken);
-        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "charge", Status = StepStatus.Failed, Error = recordedError, StartedAt = s_startTime, CompletedAt = s_startTime }, TestToken);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "charging", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
+        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "charge", Status = StepStatus.Failed, Error = recordedError, StartedAt = s_startTime, CompletedAt = s_startTime }, fencingToken: 0, TestToken);
         var calls = 0;
         _catalog.Add(new DelegateWorkflow<int, int>("charging", async (context, _, token) =>
             await context.StepAsync("charge", _ => Task.FromResult(++calls), token)));
@@ -515,6 +658,6 @@ public class WorkflowRunnerTests
 
     private WorkflowRunner CreateRunner(IJournalStore? journal = null)
     {
-        return new WorkflowRunner(journal ?? _journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+        return new WorkflowRunner(journal ?? _journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, s_runnerOptions);
     }
 }
