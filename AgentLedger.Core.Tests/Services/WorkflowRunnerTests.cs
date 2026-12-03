@@ -1,0 +1,1207 @@
+using System.Text.Json;
+using AgentLedger.Common.Abstractions;
+using AgentLedger.Common.Constants;
+using AgentLedger.Common.Exceptions;
+using AgentLedger.Common.Models;
+using AgentLedger.CommonTests.Fakes;
+using AgentLedger.CommonTests.Tools;
+using AgentLedger.CommonTests.Workflows;
+using AgentLedger.Core.Options;
+using AgentLedger.Core.Services;
+using AgentLedger.Core.Stores;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
+
+namespace AgentLedger.Core.Tests.Services;
+
+public class WorkflowRunnerTests
+{
+    private const int StepCount = 5;
+
+    private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+    private static readonly WorkflowRunnerOptions s_runnerOptions = new() { Owner = "this-host" };
+
+    private readonly InMemoryJournalStore _journal = new();
+    private readonly FakeTimeProvider _timeProvider = new(s_startTime);
+    private readonly StepCounter _counter = new();
+    private readonly DictionaryWorkflowCatalog _catalog = new();
+
+    // Every call passes the test's token, so a cancelled test run stops quickly.
+    private static CancellationToken TestToken => TestContext.Current.CancellationToken;
+
+    // Every step index of a run of the counting workflow, so the crash theory stops at each of them.
+    public static TheoryData<int> StepIndexes => [.. Enumerable.Range(0, StepCount)];
+
+    #region StartAsync
+
+    // The basic promise: a workflow that finishes leaves a completed run with its output.
+    [Fact]
+    public async Task StartAsync_GivenAWorkflowThatFinishes_ShouldStoreTheCompletedRunWithItsOutput()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, StepCount, TestToken);
+
+        // Assert
+        var run = (await sut.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("15");
+        run.WorkflowName.ShouldBe(CountingWorkflow.WorkflowName);
+        (await _journal.GetStepsAsync(runId, TestToken)).Count.ShouldBe(StepCount);
+    }
+
+    // A failing workflow is a normal outcome: the caller gets the run id, and the run and the
+    // failing step both carry the error.
+    [Fact]
+    public async Task StartAsync_GivenAStepThatThrows_ShouldStoreTheFailedRunAndStep()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<int, int>("failing", async (context, _, token) =>
+            await context.StepAsync<int>("charge", _ => throw new InvalidOperationException("The card was declined."), token));
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, 1, TestToken);
+
+        // Assert
+        var run = (await sut.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldBe(new RecordedError(typeof(InvalidOperationException).FullName!, "The card was declined."));
+        var step = (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem();
+        step.Status.ShouldBe(StepStatus.Failed);
+    }
+
+    // A host that stops must leave the run resumable, not failed, with the finished steps recorded.
+    [Fact]
+    public async Task StartAsync_WhenTheHostStops_ShouldLeaveTheRunRunning()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 2);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(() => sut.StartAsync(workflow, StepCount, crashPlan.HostStopping));
+
+        // Assert
+        (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Count.ShouldBe(2);
+    }
+
+    // A step whose action ignores its token would keep a stopping host busy, and its side effect
+    // would happen after the host was asked to stop. The step that finished while the host stopped
+    // must still be recorded, or it would run again on resume.
+    [Fact]
+    public async Task StartAsync_WhenTheHostStopsBeforeAStep_ShouldNotStartTheStep()
+    {
+        // Arrange
+        using var host = new CancellationTokenSource();
+        var runId = Guid.Empty;
+        var secondStepRuns = 0;
+        var workflow = new DelegateWorkflow<int, int>("stopping", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            await context.StepAsync("first", _ =>
+            {
+                host.Cancel();
+                return Task.FromResult(1);
+            }, token);
+
+            // The action ignores its token, so only the check before the step can stop it.
+            return await context.StepAsync("second", _ => Task.FromResult(++secondStepRuns), token);
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(() => sut.StartAsync(workflow, 1, host.Token));
+
+        // Assert
+        secondStepRuns.ShouldBe(0);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().Name.ShouldBe("first");
+    }
+
+    // A stopping host often breaks the calls that still run: a closed socket, a disposed client.
+    // Such an error says nothing about the step, so it must not fail the run for good.
+    [Fact]
+    public async Task StartAsync_WhenAStepFailsWhileTheHostStops_ShouldLeaveTheRunRunningWithoutRecordingTheStep()
+    {
+        // Arrange
+        using var host = new CancellationTokenSource();
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("interrupted", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync<int>("call-tool", _ =>
+            {
+                host.Cancel();
+                throw new IOException("The socket was closed.");
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(() => sut.StartAsync(workflow, 1, host.Token));
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
+    // A run that ended must be free at once, so nobody waits for its lease to expire.
+    [Fact]
+    public async Task StartAsync_WhenTheRunEnds_ShouldReleaseItsLease()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, StepCount, TestToken);
+
+        // Assert
+        (await _journal.TryClaimRunAsync(runId, "another-host", s_startTime, TimeSpan.FromSeconds(30), TestToken)).ShouldNotBeNull();
+    }
+
+    // Another host that took the lease over while a step ran owns the run now; this runner must
+    // not record the step, and must say why it stopped.
+    [Fact]
+    public async Task StartAsync_WhenAnotherHostTakesOverTheLease_ShouldThrowLeaseLostWithoutRecordingTheStep()
+    {
+        // Arrange
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("taken-over", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("slow-step", async _ =>
+            {
+                // Another host, whose clock says the lease expired, claims the run meanwhile.
+                await _journal.TryClaimRunAsync(context.RunId, "another-host", s_startTime.AddMinutes(5), TimeSpan.FromSeconds(30), TestToken);
+                return 1;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, 1, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // A step can take longer than a lease; the heartbeat must renew the lease meanwhile, or another
+    // host would take the run over while it is healthy.
+    [Fact]
+    public async Task StartAsync_WhileAStepRuns_ShouldRenewTheLease()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("long-step", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-the-model", _ =>
+            {
+                stepEntered.SetResult();
+                return release.Task;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+
+        // Act
+        _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
+        var renewed = await journal.FirstRenewal.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+
+        // Assert
+        renewed.ShouldNotBeNull().ExpiresAt.ShouldBe(s_startTime + s_runnerOptions.HeartbeatInterval + s_runnerOptions.LeaseDuration);
+        (await _journal.TryClaimRunAsync(runId, "another-host", s_startTime + s_runnerOptions.LeaseDuration, s_runnerOptions.LeaseDuration, TestToken)).ShouldBeNull();
+        release.SetResult(1);
+        await start;
+    }
+
+    // A renewal that times out can surface as a cancellation that the runner did not ask for; the
+    // heartbeat must try again instead of dying, or the lease would expire under a healthy run and
+    // the run would end without releasing it.
+    [Fact]
+    public async Task StartAsync_WhenARenewalTimesOut_ShouldKeepRenewingAndReleaseTheLease()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextRenewalWith(new TaskCanceledException("The store did not answer in time."));
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("long-step", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-the-model", _ =>
+            {
+                stepEntered.SetResult();
+                return release.Task;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+
+        // Act
+        // One heartbeat at a time, until one renews after the one that timed out.
+        for (var heartbeat = 0; heartbeat < 50 && !journal.FirstRenewal.IsCompleted; heartbeat++)
+        {
+            _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
+            await Task.Delay(TimeSpan.FromMilliseconds(20), TestToken);
+        }
+
+        release.SetResult(1);
+        await start.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+
+        // Assert
+        journal.FirstRenewal.IsCompleted.ShouldBeTrue();
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+        (await _journal.TryClaimRunAsync(runId, "another-host", _timeProvider.GetUtcNow(), s_runnerOptions.LeaseDuration, TestToken)).ShouldNotBeNull();
+    }
+
+    // A heartbeat that finds the lease taken over must stop the run at once, so this host does not
+    // keep calling tools for a run that another host now executes.
+    [Fact]
+    public async Task StartAsync_WhenTheHeartbeatFindsTheLeaseTakenOver_ShouldStopWithLeaseLost()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("stopped-by-heartbeat", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-the-model", async stepToken =>
+            {
+                stepEntered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, stepToken);
+                return 1;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+        await _journal.TryClaimRunAsync(runId, "another-host", s_startTime.AddMinutes(5), s_runnerOptions.LeaseDuration, TestToken);
+
+        // Act
+        _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => start.WaitAsync(TimeSpan.FromSeconds(30), TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
+    // Code inside a step can register a callback on its token that throws; the heartbeat must still
+    // stop the run when it finds the lease taken over, instead of dying with the callback.
+    [Fact]
+    public async Task StartAsync_WhenACancellationCallbackThrows_ShouldStillStopWithLeaseLost()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("throwing-callback", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-the-model", async stepToken =>
+            {
+                using var registration = stepToken.Register(() => throw new InvalidOperationException("The callback of a client failed."));
+                stepEntered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, stepToken);
+                return 1;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+        await _journal.TryClaimRunAsync(runId, "another-host", s_startTime.AddMinutes(5), s_runnerOptions.LeaseDuration, TestToken);
+
+        // Act
+        _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => start.WaitAsync(TimeSpan.FromSeconds(30), TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
+    // A heartbeat longer than half the lease loses the lease to a single late or failed renewal, so
+    // the runner must refuse such options at once.
+    [Theory]
+    [InlineData(30)]
+    [InlineData(29)]
+    [InlineData(16)]
+    public void Constructor_GivenAHeartbeatLongerThanHalfTheLease_ShouldThrowArgumentOutOfRangeException(int heartbeatSeconds)
+    {
+        // Arrange
+        var options = new WorkflowRunnerOptions { LeaseDuration = TimeSpan.FromSeconds(30), HeartbeatInterval = TimeSpan.FromSeconds(heartbeatSeconds) };
+
+        // Act & Assert
+        Should.Throw<ArgumentOutOfRangeException>(() => new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, options));
+    }
+
+    // A run that needs a person must be stored as waiting, with its deadline and its request, and
+    // must stop before the refund is paid.
+    [Fact]
+    public async Task StartAsync_GivenAnApprovalStep_ShouldStoreTheRunAsWaitingUntilTheDeadline()
+    {
+        // Act
+        var workflow = await StartRefundAsync();
+
+        // Assert
+        var run = (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Waiting);
+        run.WaitUntil.ShouldBe(s_startTime + RefundApprovalWorkflow.ExpiresAfter);
+        var approval = (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Last();
+        approval.Status.ShouldBe(StepStatus.Waiting);
+        approval.Request.ShouldBe("Refund 25 EUR for order-1.");
+        approval.ResultJson.ShouldBeNull();
+        _counter.CountOf(1).ShouldBe(0);
+    }
+
+    // A run that no host can find again could never be resumed, so it must not even start.
+    [Fact]
+    public async Task StartAsync_GivenAnUnregisteredWorkflow_ShouldThrowWorkflowNotRegisteredBeforeRunningIt()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, StepCount, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+    }
+
+    // A name registered for another class would resume the run with other code, and with an input
+    // of another type.
+    [Fact]
+    public async Task StartAsync_GivenANameRegisteredForAnotherClass_ShouldThrowWorkflowNotRegistered()
+    {
+        // Arrange
+        _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, (_, input, _) => Task.FromResult(input)));
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, StepCount, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+    }
+
+    // The name is the only way back to the workflow of a run, so an empty name is a caller mistake.
+    [Fact]
+    public async Task StartAsync_GivenAWorkflowWithoutAName_ShouldThrowArgumentException()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<int, int>(" ", (_, input, _) => Task.FromResult(input));
+        var sut = CreateRunner();
+
+        // Act & Assert
+        await Should.ThrowAsync<ArgumentException>(() => sut.StartAsync(workflow, 1, TestToken));
+    }
+
+    // A store that fails for a moment is not a failure of the workflow: the run must stay
+    // resumable, and the caller must learn that the store failed.
+    [Fact]
+    public async Task StartAsync_WhenTheStoreFailsToRecordTheOutcome_ShouldThrowJournalWriteFailedAndKeepTheRunRunning()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextUpdateTo(RunStatus.Completed);
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner(journal);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, StepCount, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // The failure of the store must not replace the failure of the step: nothing is recorded, the
+    // run stays running, and a resume runs the step again and records its own outcome.
+    [Fact]
+    public async Task StartAsync_WhenTheStoreFailsToRecordAFailedStep_ShouldThrowJournalWriteFailedAndKeepTheRunRunning()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextAppendOf("charge");
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("failing", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync<int>("charge", _ => throw new InvalidOperationException("The card was declined."), token);
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner(journal);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, 1, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
+    #endregion
+
+    #region EnqueueAsync
+
+    // A caller that only stores a run must get its id at once, and nothing of the workflow may run
+    // until a resumer or a resume picks the run up.
+    [Fact]
+    public async Task EnqueueAsync_GivenARegisteredWorkflow_ShouldStoreTheRunWithoutExecutingIt()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.EnqueueAsync(workflow, StepCount, TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+        (await _journal.ClaimRunsAsync("a-resumer", s_startTime, TimeSpan.FromSeconds(30), maxCount: 10, TestToken)).ShouldHaveSingleItem().RunId.ShouldBe(runId);
+    }
+
+    // An enqueued run is a run like any other: a resume executes it from the first step.
+    [Fact]
+    public async Task EnqueueAsync_ThenResumeAsync_ShouldExecuteTheRun()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.EnqueueAsync(workflow, StepCount, TestToken);
+
+        // Act
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // A run that no host can find again could never be resumed, so it must not be stored either.
+    [Fact]
+    public async Task EnqueueAsync_GivenAnUnregisteredWorkflow_ShouldThrowWorkflowNotRegistered()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.EnqueueAsync(workflow, StepCount, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
+        (await _journal.ClaimRunsAsync("a-resumer", s_startTime, TimeSpan.FromSeconds(30), maxCount: 10, TestToken)).ShouldBeEmpty();
+    }
+
+    #endregion
+
+    #region ResumeAsync
+
+    // The core promise of the library: whichever step the host stops at, before its body runs, the
+    // resumed run finishes with the right output, and the body of every step ran exactly once. A
+    // stop between a body and its record is the case of ResumeAsync_GivenAStepWhoseRecordWasLost.
+    [Theory]
+    [MemberData(nameof(StepIndexes))]
+    public async Task ResumeAsync_GivenAStopAtTheStartOfEachStep_ShouldRunEveryStepExactlyOnce(int crashBeforeStep)
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("15");
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // Resuming a finished run must not run anything again.
+    [Fact]
+    public async Task ResumeAsync_GivenACompletedRun_ShouldReturnItWithoutRunningAnyStep()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.StartAsync(workflow, StepCount, TestToken);
+
+        // Act
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // Two callers that execute one run at once would both run its next step, so the runner must
+    // refuse the second caller while the first one is still inside a step.
+    [Fact]
+    public async Task ResumeAsync_WhileTheRunIsStillExecuting_ShouldThrowRunAlreadyActive()
+    {
+        // Arrange
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        var calls = 0;
+        var workflow = new DelegateWorkflow<int, int>("slow", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-approval", _ =>
+            {
+                calls++;
+                stepEntered.SetResult();
+                return release.Task;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var start = sut.StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeAsync(runId, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunAlreadyActive);
+        release.SetResult(1);
+        await start;
+        calls.ShouldBe(1);
+        (await sut.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+    }
+
+    // A run that another host executes under a live lease must not be executed here as well.
+    [Fact]
+    public async Task ResumeAsync_GivenARunUnderTheLeaseOfAnotherHost_ShouldThrowRunAlreadyActive()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 2);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        await _journal.TryClaimRunAsync(workflow.LastRunId, "another-host", s_startTime, TimeSpan.FromSeconds(30), TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(workflow.LastRunId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunAlreadyActive);
+        _counter.CountOf(2).ShouldBe(0);
+    }
+
+    // Before the deadline a waiting run has nothing to execute: it waits on, and nothing runs again.
+    [Fact]
+    public async Task ResumeAsync_GivenAWaitingRunBeforeItsDeadline_ShouldLeaveItWaiting()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        _timeProvider.Advance(TimeSpan.FromHours(1));
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Waiting);
+        _counter.CountOf(0).ShouldBe(1);
+    }
+
+    // The case of issue #4: an approval without a decision before its deadline ends the run with a
+    // clear status, and the refund is never paid.
+    [Fact]
+    public async Task ResumeAsync_GivenAWaitingRunAfterItsDeadline_ShouldEndItAsExpired()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        _timeProvider.Advance(RefundApprovalWorkflow.ExpiresAfter);
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Expired);
+        run.Error.ShouldNotBeNull().Message.ShouldContain(RefundApprovalWorkflow.ApprovalName);
+        (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Last().Status.ShouldBe(StepStatus.Expired);
+        _counter.CountOf(1).ShouldBe(0);
+    }
+
+    // A run that still reads as waiting after its approval got a decision in time, because only the
+    // state of the run was not stored, must go on with the decision instead of expiring.
+    [Fact]
+    public async Task ResumeAsync_GivenAWaitingRunWhoseApprovalWasDecided_ShouldGoOnInsteadOfExpiring()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+        var waiting = (await sut.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull();
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
+        var lease = (await _journal.TryClaimRunAsync(workflow.LastRunId, "repair", _timeProvider.GetUtcNow(), TimeSpan.FromMinutes(1), TestToken)).ShouldNotBeNull();
+        await _journal.UpdateRunAsync(waiting, lease.FencingToken, TestToken);
+        await _journal.ReleaseLeaseAsync(lease, TestToken);
+        _timeProvider.Advance(RefundApprovalWorkflow.ExpiresAfter);
+
+        // Act
+        var run = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("refunded, approved by alice@example.com"));
+        _counter.CountOf(1).ShouldBe(1);
+    }
+
+    // An unknown id is a caller mistake and must say so, instead of looking like an empty run.
+    [Fact]
+    public async Task ResumeAsync_GivenAnUnknownRun_ShouldThrowRunNotFound()
+    {
+        // Arrange
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeAsync(Guid.CreateVersion7(), TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunNotFound);
+    }
+
+    // An input that no longer fits its type must fail with its own code, not wrapped in an exception
+    // of the reflection call, so a caller can match on the code.
+    [Fact]
+    public async Task ResumeAsync_GivenAnUnreadableInput_ShouldThrowStepResultUnreadable()
+    {
+        // Arrange
+        var runId = Guid.CreateVersion7(s_startTime);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = CountingWorkflow.WorkflowName, InputJson = "\"five\"", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
+        _catalog.Add(new CountingWorkflow(_counter, CrashPlan.Never));
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(runId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+    }
+
+    // A host that forgot to register a workflow must learn it from the code, and the run must stay
+    // resumable for a host that has the registration.
+    [Fact]
+    public async Task ResumeAsync_GivenAnUnregisteredWorkflow_ShouldThrowWorkflowNotRegistered()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 1);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        var emptyCatalog = Substitute.For<IWorkflowCatalog>();
+        var sut = new WorkflowRunner(_journal, emptyCatalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeAsync(workflow.LastRunId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
+        _ = emptyCatalog.Received(1).CreateWorkflowScopeAsync(Arg.Is<string>(name => name == CountingWorkflow.WorkflowName), Arg.Any<CancellationToken>());
+        (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // Code that changed while a run was unfinished must not be replayed against the old journal.
+    [Fact]
+    public async Task ResumeAsync_WhenTheCodeRenamedAStep_ShouldThrowJournalMismatchAndKeepTheRunRunning()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 2);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, async (context, _, token) =>
+            await context.StepAsync("renamed-step", _ => Task.FromResult(1), token)));
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(workflow.LastRunId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalMismatch);
+        (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // Code that dropped steps would finish without replaying part of the journal; that is a
+    // mismatch as well.
+    [Fact]
+    public async Task ResumeAsync_WhenTheCodeDroppedSteps_ShouldThrowJournalMismatch()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 3);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, async (context, _, token) =>
+            await context.StepAsync("step-0", _ => Task.FromResult(1), token)));
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(workflow.LastRunId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalMismatch);
+    }
+
+    // A host can stop after a step failed and before the run was marked failed; the resume must
+    // fail the run with the recorded error instead of running the step again.
+    [Fact]
+    public async Task ResumeAsync_GivenARecordedFailedStep_ShouldFailTheRunWithTheRecordedError()
+    {
+        // Arrange
+        var runId = Guid.CreateVersion7(s_startTime);
+        var recordedError = new RecordedError("Example.PaymentDeclinedException", "The card was declined.");
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "charging", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
+        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "charge", Status = StepStatus.Failed, Error = recordedError, StartedAt = s_startTime, CompletedAt = s_startTime }, fencingToken: 0, TestToken);
+        var calls = 0;
+        _catalog.Add(new DelegateWorkflow<int, int>("charging", async (context, _, token) =>
+            await context.StepAsync("charge", _ => Task.FromResult(++calls), token)));
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldBe(recordedError);
+        calls.ShouldBe(0);
+    }
+
+    // Once the store works again, the run must finish from the journal: every step was recorded
+    // before the store failed, so none of them may run again.
+    [Fact]
+    public async Task ResumeAsync_AfterTheStoreFailedToRecordTheOutcome_ShouldCompleteWithoutRunningAnyStepAgain()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextUpdateTo(RunStatus.Completed);
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner(journal).StartAsync(workflow, StepCount, TestToken));
+
+        // Act
+        var run = await CreateRunner(journal).ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("15");
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // A step whose record is lost, because the store failed or the process died right after the
+    // body, leaves no trace in the journal. It runs again on resume, as the documentation states,
+    // and every other step still runs exactly once.
+    [Fact]
+    public async Task ResumeAsync_GivenAStepWhoseRecordWasLost_ShouldRunOnlyThatStepAgain()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextAppendOf("step-2");
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner(journal).StartAsync(workflow, StepCount, TestToken));
+
+        // Act
+        var run = await CreateRunner(journal).ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        _counter.CountOf(2).ShouldBe(2);
+        new[] { 0, 1, 3, 4 }.Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // New code may add steps after the recorded ones. They take positions the journal does not hold
+    // yet, so they run, while the recorded steps are still replayed.
+    [Fact]
+    public async Task ResumeAsync_WhenTheCodeAddedAStepAfterTheRecordedOnes_ShouldRunTheNewStep()
+    {
+        // Arrange
+        using var crashPlan = new CrashPlan(crashBeforeStep: 2);
+        var workflow = new CountingWorkflow(_counter, crashPlan);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
+        _catalog.Add(new DelegateWorkflow<int, int>(CountingWorkflow.WorkflowName, async (context, _, token) =>
+        {
+            var first = await context.StepAsync("step-0", _ => Task.FromResult(-1), token);
+            var second = await context.StepAsync("step-1", _ => Task.FromResult(-1), token);
+            var added = await context.StepAsync("added-step", _ => Task.FromResult(10), token);
+
+            return first + second + added;
+        }));
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("13");
+    }
+
+    #endregion
+
+    #region DecideAsync
+
+    // An approval lets the run go on from where it waited: the lookup does not run again, and the
+    // refund is paid once.
+    [Fact]
+    public async Task DecideAsync_GivenAnApproval_ShouldLetTheResumedRunPayTheRefund()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+
+        // Act
+        var decided = await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
+        var run = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        decided.Status.ShouldBe(RunStatus.Running);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("refunded, approved by alice@example.com"));
+        _counter.CountOf(0).ShouldBe(1);
+        _counter.CountOf(1).ShouldBe(1);
+    }
+
+    // The journal is the record of who approved what: after the decision, the step must still show
+    // the request next to the decision.
+    [Fact]
+    public async Task DecideAsync_GivenAnApproval_ShouldKeepTheRequestNextToTheDecision()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+
+        // Act
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
+
+        // Assert
+        var approval = (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Last();
+        approval.Status.ShouldBe(StepStatus.Completed);
+        approval.Request.ShouldBe("Refund 25 EUR for order-1.");
+        approval.ResultJson.ShouldNotBeNull().ShouldContain("alice@example.com");
+    }
+
+    // A rejection goes to the workflow, which decides what follows; this one does not pay.
+    [Fact]
+    public async Task DecideAsync_GivenARejection_ShouldHandItToTheWorkflow()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+
+        // Act
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Rejected { DecidedBy = "bob@example.com", Comment = "Outside the return period." }, TestToken);
+        var run = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("not refunded, rejected by bob@example.com"));
+        _counter.CountOf(1).ShouldBe(0);
+    }
+
+    // A decision that arrives after the deadline must not revive the run; the run ends as expired.
+    [Fact]
+    public async Task DecideAsync_AfterTheDeadline_ShouldThrowApprovalExpiredAndEndTheRun()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        _timeProvider.Advance(RefundApprovalWorkflow.ExpiresAfter);
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.ApprovalExpired);
+        (await sut.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Expired);
+    }
+
+    // A second decision must not overwrite the first one; the run no longer waits after the first.
+    [Fact]
+    public async Task DecideAsync_GivenARunThatNoLongerWaits_ShouldThrowRunNotWaiting()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Rejected { DecidedBy = "bob@example.com" }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunNotWaiting);
+    }
+
+    // A decision for another step must not be taken for the approval that waits.
+    [Fact]
+    public async Task DecideAsync_GivenAnotherStepName_ShouldThrowApprovalNotWaiting()
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.DecideAsync(workflow.LastRunId, "approve-discount", new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.ApprovalNotWaiting);
+    }
+
+    // A store that fails at either write of a decision must not lose the approval: the run waits
+    // again, at once or after the next resume, and the decision can be sent again.
+    [Theory]
+    [InlineData(FailingWrite.Run)]
+    [InlineData(FailingWrite.Step)]
+    public async Task DecideAsync_WhenTheStoreFailsToRecordTheDecision_ShouldLetTheDecisionBeSentAgain(FailingWrite failingWrite)
+    {
+        // Arrange
+        var workflow = await StartRefundAsync();
+        var faultyJournal = new FaultyJournalStore(_journal);
+        FailNextWrite(faultyJournal, failingWrite, RefundApprovalWorkflow.ApprovalName);
+        var sut = CreateRunner(faultyJournal);
+        var approval = new ApprovalDecision.Approved { DecidedBy = "alice@example.com" };
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, approval, TestToken));
+
+        // Act
+        var waitingAgain = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+        await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, approval, TestToken);
+        var run = await sut.ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        waitingAgain.Status.ShouldBe(RunStatus.Waiting);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("refunded, approved by alice@example.com"));
+        _counter.CountOf(0).ShouldBe(1);
+        _counter.CountOf(1).ShouldBe(1);
+    }
+
+    #endregion
+
+    #region SettleOutcomeAsync
+
+    // A person who sees the charge at the payment provider settles that the call took effect; the
+    // run must go on with that output, and the card must not be charged again.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenACallThatTookEffect_ShouldLetTheResumedRunGoOnWithItsOutput()
+    {
+        // Arrange
+        var (tool, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var charge = tool.Charges.ShouldHaveSingleItem();
+        var sut = CreateRunner();
+
+        // Act
+        var settled = await sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, new OutcomeSettlement<PaymentReceipt>.TookEffect { SettledBy = "alice@example.com", Output = charge }, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        settled.Status.ShouldBe(RunStatus.Running);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize(charge));
+        tool.Calls.ShouldHaveSingleItem();
+    }
+
+    // A person who finds no charge settles that the call did not take effect; the workflow gets a
+    // failed step and decides, and nothing calls the tool behind its back.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenACallThatDidNotTakeEffect_ShouldFailTheStepOnResume()
+    {
+        // Arrange
+        var (tool, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var sut = CreateRunner();
+
+        // Act
+        await sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, new OutcomeSettlement<PaymentReceipt>.DidNotTakeEffect { SettledBy = "alice@example.com", Reason = "No charge at the provider." }, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldNotBeNull().Message.ShouldContain("No charge at the provider.");
+        tool.Calls.ShouldHaveSingleItem();
+    }
+
+    // Only an unknown outcome can be settled; a settlement must never overwrite a known one.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenARunWithoutAnUnknownOutcome_ShouldThrowOutcomeNotUnknown()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.StartAsync(workflow, StepCount, TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.SettleOutcomeAsync(runId, "step-0", new OutcomeSettlement<int>.TookEffect { SettledBy = "alice@example.com", Output = 1 }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.OutcomeNotUnknown);
+    }
+
+    // A settlement for another step must not be taken for the one whose outcome is unknown.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenAnotherStepName_ShouldThrowOutcomeNotUnknown()
+    {
+        // Arrange
+        var (_, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var sut = CreateRunner();
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.SettleOutcomeAsync(runId, "refund-card", new OutcomeSettlement<PaymentReceipt>.DidNotTakeEffect { SettledBy = "alice@example.com", Reason = "Wrong step." }, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.OutcomeNotUnknown);
+    }
+
+    // An output of another type than the tool returns would read back as default values or fail on
+    // every resume, and could not be settled again; it must be refused while the outcome is still
+    // unknown, so the person can settle it with the right type.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenAnOutputOfAnotherType_ShouldThrowSettlementOutputMismatchAndKeepTheOutcomeUnknown()
+    {
+        // Arrange
+        var (tool, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var charge = tool.Charges.ShouldHaveSingleItem();
+        var sut = CreateRunner();
+        var wrongSettlement = new OutcomeSettlement<PaymentRequest>.TookEffect { SettledBy = "alice@example.com", Output = new PaymentRequest(charge.OrderId, charge.Amount) };
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, wrongSettlement, TestToken));
+        await sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, new OutcomeSettlement<PaymentReceipt>.TookEffect { SettledBy = "alice@example.com", Output = charge }, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.SettlementOutputMismatch);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize(charge));
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().OutputType.ShouldBe(typeof(PaymentReceipt).FullName);
+    }
+
+    // A run can wait for its settlement across a deployment, so the recorded output type must not
+    // name assembly versions, which the arguments of a generic type would carry; the same type must
+    // still be accepted.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenAGenericOutputType_ShouldRecordItWithoutVersionsAndAcceptIt()
+    {
+        // Arrange
+        var receipts = new List<PaymentReceipt> { new("payment-1", "order-1", 25.00m, "key-1") };
+        var tool = new DelegateTool<PaymentRequest, List<PaymentReceipt>>("charge-cards", ToolPolicy.NeverRetried, (_, _, _) => throw new TimeoutException("The payment API did not answer in time."));
+        var workflow = new DelegateWorkflow<PaymentRequest, List<PaymentReceipt>>("paying-many", (context, input, token) => context.CallToolAsync(tool, input, token));
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.StartAsync(workflow, new PaymentRequest("order-1", 25.00m), TestToken);
+
+        // Act
+        await sut.SettleOutcomeAsync(runId, "charge-cards", new OutcomeSettlement<List<PaymentReceipt>>.TookEffect { SettledBy = "alice@example.com", Output = receipts }, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().OutputType.ShouldBe($"System.Collections.Generic.List`1[{typeof(PaymentReceipt).FullName}]");
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize(receipts));
+    }
+
+    // A store that fails at either write of a settlement must not strand the run: its outcome is
+    // unknown again, at once or after the next resume, and the settlement can be sent again.
+    [Theory]
+    [InlineData(FailingWrite.Run)]
+    [InlineData(FailingWrite.Step)]
+    public async Task SettleOutcomeAsync_WhenTheStoreFailsToRecordTheSettlement_ShouldLetTheSettlementBeSentAgain(FailingWrite failingWrite)
+    {
+        // Arrange
+        var (tool, runId) = await StartPaymentWithUnknownOutcomeAsync();
+        var charge = tool.Charges.ShouldHaveSingleItem();
+        var faultyJournal = new FaultyJournalStore(_journal);
+        FailNextWrite(faultyJournal, failingWrite, FakePaymentTool.ToolName);
+        var sut = CreateRunner(faultyJournal);
+        var settlement = new OutcomeSettlement<PaymentReceipt>.TookEffect { SettledBy = "alice@example.com", Output = charge };
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, settlement, TestToken));
+
+        // Act
+        var unknownAgain = await sut.ResumeAsync(runId, TestToken);
+        await sut.SettleOutcomeAsync(runId, FakePaymentTool.ToolName, settlement, TestToken);
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        unknownAgain.Status.ShouldBe(RunStatus.OutcomeUnknown);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize(charge));
+        tool.Calls.ShouldHaveSingleItem();
+    }
+
+    #endregion
+
+    #region GetRunAsync
+
+    // An unknown id must read as "no run", so a caller can tell it apart from a run that failed.
+    [Fact]
+    public async Task GetRunAsync_GivenAnUnknownRun_ShouldReturnNull()
+    {
+        // Arrange
+        var sut = CreateRunner();
+
+        // Act
+        var run = await sut.GetRunAsync(Guid.CreateVersion7(s_startTime), TestToken);
+
+        // Assert
+        run.ShouldBeNull();
+    }
+
+    #endregion
+
+    /// <summary>
+    /// Which of the two writes of a decision or a settlement the store fails.
+    /// </summary>
+    public enum FailingWrite
+    {
+        Run,
+        Step
+    }
+
+    private static void FailNextWrite(FaultyJournalStore journal, FailingWrite failingWrite, string stepName)
+    {
+        if (failingWrite is FailingWrite.Run)
+        {
+            journal.FailNextUpdateTo(RunStatus.Running);
+        }
+        else
+        {
+            journal.FailNextCompletionOf(stepName);
+        }
+    }
+
+    private WorkflowRunner CreateRunner(IJournalStore? journal = null)
+    {
+        return new WorkflowRunner(journal ?? _journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, s_runnerOptions);
+    }
+
+    // Starts a payment that charges the card but loses its answer, with a tool that is never
+    // retried, so the run stops with an unknown outcome.
+    private async Task<(FakePaymentTool Tool, Guid RunId)> StartPaymentWithUnknownOutcomeAsync()
+    {
+        var tool = new FakePaymentTool(ToolPolicy.NeverRetried) { Failure = PaymentFailure.TimeOutAfterCharging };
+        var workflow = new DelegateWorkflow<PaymentRequest, PaymentReceipt>("paying", (context, input, token) => context.CallToolAsync(tool, input, token));
+        _catalog.Add(workflow);
+        var runId = await CreateRunner().StartAsync(workflow, new PaymentRequest("order-1", 25.00m), TestToken);
+
+        return (tool, runId);
+    }
+
+    // Starts a refund of 25 EUR that stops at its approval, the way a real run waits for a person.
+    private async Task<RefundApprovalWorkflow> StartRefundAsync()
+    {
+        var workflow = new RefundApprovalWorkflow(_counter);
+        _catalog.Add(workflow);
+        await CreateRunner().StartAsync(workflow, 25m, TestToken);
+
+        return workflow;
+    }
+}

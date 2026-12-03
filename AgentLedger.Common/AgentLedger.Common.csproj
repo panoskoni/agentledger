@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>AgentLedger.Common</PackageId>
+    <Description>The AgentLedger contract: abstractions, models, error codes and the library exception. Tool authors and store implementers reference only this package.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Model calls take an IChatClient, so the contract needs the abstractions of
+         Microsoft.Extensions.AI; on .NET 10 the package brings no further dependency. -->
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.11.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Only the library itself creates AgentLedgerException, so its constructor is internal and
+         visible to the AgentLedger projects that throw it and to the tests. -->
+    <InternalsVisibleTo Include="AgentLedger.Core" />
+    <InternalsVisibleTo Include="AgentLedger.EntityFrameworkCore" />
+    <InternalsVisibleTo Include="AgentLedger.Hosting" />
+    <InternalsVisibleTo Include="AgentLedger.Core.Tests" />
+  </ItemGroup>
+
+</Project>

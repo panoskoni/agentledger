@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>AgentLedger.EntityFrameworkCore</PackageId>
+    <Description>The PostgreSQL journal store of AgentLedger, built on Entity Framework Core, with the migrations of its schema.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <!-- Only the dotnet-ef tool uses it, to create migrations, so it does not flow to the hosts that
+         reference this package. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentLedger.Common\AgentLedger.Common.csproj" />
+  </ItemGroup>
+
+  <!-- The Design package turns on the runtimeconfig.json that dotnet-ef needs to load this project on
+       its own, and the SDK then packs it too; a library package has no use for it, so it stays in bin
+       and out of the package. -->
+  <Target Name="LeaveRuntimeConfigOutOfPackage" AfterTargets="AddRuntimeConfigFileToBuiltProjectOutputGroupOutput">
+    <ItemGroup>
+      <BuiltProjectOutputGroupOutput Remove="$(ProjectRuntimeConfigFilePath)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

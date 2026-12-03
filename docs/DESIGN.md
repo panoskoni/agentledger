@@ -1,0 +1,263 @@
+# Design
+
+This document records the decisions behind AgentLedger and the alternatives that were rejected. Each section gives the context, the decision and the alternatives considered. A decision changes only through a pull request that updates this document.
+
+## Table of contents
+1. [Purpose](#1-purpose)
+2. [A library and a sample host](#2-a-library-and-a-sample-host)
+3. [Workflows as plain async methods](#3-workflows-as-plain-async-methods)
+4. [Model calls through Microsoft.Extensions.AI](#4-model-calls-through-microsoftextensionsai)
+5. [Tool safety](#5-tool-safety)
+6. [Human approvals](#6-human-approvals)
+7. [Storage](#7-storage)
+8. [Recovery after a crash](#8-recovery-after-a-crash)
+9. [Observability](#9-observability)
+10. [The refund agent sample](#10-the-refund-agent-sample)
+11. [Project layout](#11-project-layout)
+12. [Build, tests and tooling](#12-build-tests-and-tooling)
+13. [Errors](#13-errors)
+14. [Branches, issues and releases](#14-branches-issues-and-releases)
+15. [Runs, steps and the journal](#15-runs-steps-and-the-journal)
+16. [Model calls, tools and retry budgets](#16-model-calls-tools-and-retry-budgets)
+17. [The PostgreSQL store, leases, the resumer and approvals](#17-the-postgresql-store-leases-the-resumer-and-approvals)
+18. [Tracing, the refund agent sample and release 0.1.0](#18-tracing-the-refund-agent-sample-and-release-010)
+
+## 1. Purpose
+An agent workflow chains model calls and tool calls, and any of them can fail halfway: a process restarts during a deployment, a tool call times out, a host runs out of memory. Most agent frameworks then either start the run again, which repeats work that already happened (a second refund, a second email), or drop the run.
+
+**Decision:** AgentLedger writes each step of a run to a journal, so a run that stops resumes where it stopped. A step that finished is never executed again. A step that was interrupted in the middle of a call that is not safe to repeat is checked or reported as an unknown outcome, and never repeated blindly (section 5).
+
+**Alternatives considered:**
+- **Leave retries and deduplication to each tool:** rejected, because every tool author would solve the same problem again, and a crash between a call and its result is invisible to the tool.
+- **An existing workflow engine such as Temporal or Durable Functions:** rejected for this library, because each brings a server or a hosting model of its own, while AgentLedger fits into the host and the database a team already runs.
+
+## 2. A library and a sample host
+**Decision:** AgentLedger ships as NuGet packages. `AgentLedger.Samples.RefundAgent` shows them in an ASP.NET Core host.
+
+**Alternatives considered:**
+- **A hosted service with its own API:** rejected, because it forces a deployment model on every user; a library fits into the host a team already runs.
+
+## 3. Workflows as plain async methods
+**Decision:** a workflow is an async C# method. Every side effect runs inside a named step, and the result of the step is written to the journal before the method continues. On resume, the method runs again from the start and every finished step returns its recorded result instead of running. A step that calls a tool which is not safe to retry also writes a `Started` record before the call (section 5). The code between steps must therefore be deterministic: no clock, no random values and no I/O outside a step.
+
+**Alternatives considered:**
+- **A declarative graph of nodes and edges:** rejected, because it needs a second language for control flow that C# already has, and it is harder to read and to debug.
+- **Snapshots of the whole workflow state:** rejected, because the state of a suspended async method cannot be serialised reliably.
+
+## 4. Model calls through Microsoft.Extensions.AI
+**Decision:** model calls go through `IChatClient` from Microsoft.Extensions.AI and are journaled like any other step. A resumed run never sends a prompt again for a step that is already done, so a resume costs nothing for the finished part of the run.
+
+**Alternatives considered:**
+- **Semantic Kernel:** rejected, because it brings its own planning and plugin model, and AgentLedger needs only the call itself.
+- **One provider's SDK:** rejected, because it ties every user to that provider.
+
+## 5. Tool safety
+**Decision:** every tool declares how it behaves on a retry, and the journal records the start of a call before the call is made:
+- **Safe to retry:** a read, or a write that the target deduplicates with an idempotency key. It is retried within the step's retry budget.
+- **Never retried:** a write that the target does not deduplicate. A timeout or a 5xx is recorded as an unknown outcome, and the run stops with that status instead of calling the tool again.
+- **Checkable:** a write that is never retried but can be looked up afterwards. A timeout or a 5xx is recorded as an unknown outcome, and the tool's check decides whether the write happened.
+- **Write-ahead record:** before a tool that is not safe to retry is called, the journal records a `Started` entry with the step's idempotency key. A step that has a `Started` entry but no result when the run resumes was interrupted in the middle of the call, so its outcome is unknown: a checkable tool runs its check, and any other tool stops the run with the unknown-outcome status.
+
+Together these rules make every step effectively once: a finished step is never executed again, and an interrupted step is resolved by a check or by a person, never by a blind repeat.
+
+**Alternatives considered:**
+- **Retry every failed call:** rejected, because a timeout does not mean the call failed; retrying a payment after a timeout can pay twice.
+- **Never retry anything:** rejected, because a transient failure on a read would stop a run that could have finished.
+- **Record only the result, after the call:** rejected, because a crash between the call and the record leaves no trace, and the resumed run repeats the call.
+
+## 6. Human approvals
+**Decision:** a step can wait for a human approval. The run is stored while it waits, resumes when the approval arrives through the API, and expires after a configured time with an explicit status.
+
+**Alternatives considered:**
+- **Keep the run in memory while it waits:** rejected, because an approval can take minutes or days, and a restart in between would lose the run.
+
+## 7. Storage
+**Decision:** `AgentLedger.EntityFrameworkCore` stores the journal in PostgreSQL, in a dedicated schema with its own migrations. An in-memory store in `AgentLedger.Core` serves tests and local use; it has no dependency, so it needs no project of its own.
+
+**Alternatives considered:**
+- **SQL Server first:** rejected for the first release, because PostgreSQL runs everywhere free of charge, including the CI containers. The store interface keeps a SQL Server store possible.
+- **An event store or Redis:** rejected, because most teams already operate a relational database, and its transactions are enough.
+
+## 8. Recovery after a crash
+**Decision:** a hosted service in `AgentLedger.Hosting` looks for unfinished runs on a timer and resumes them. A host claims a run with a lease: an owner, an expiry and a fencing token stored on the run. While the run executes, the host renews the lease with a heartbeat, and every journal write checks the fencing token, so a host whose lease expired (for example after a long garbage collection pause) can no longer write. In the short window after a lease expires, two hosts can still start the same step; the tool safety rules in section 5 make that window safe.
+
+**Alternatives considered:**
+- **A row lock with `FOR UPDATE SKIP LOCKED`, held for the whole run:** rejected, because a row lock lives only as long as its transaction, and a run that spans minutes of model calls cannot keep a transaction open. `SKIP LOCKED` is still used, but only to pick the runs to claim.
+- **Resume only when a caller asks:** rejected, because a run that nobody asks about would stay unfinished.
+- **A distributed lock service:** rejected, because the database already holds the lease.
+
+## 9. Observability
+**Decision:** runs, steps, model calls and tool calls produce OpenTelemetry traces and metrics. Model calls follow the OpenTelemetry semantic conventions for generative AI. Those conventions are still marked as in development, so attribute names can change; AgentLedger follows the current version and notes every change of it in the changelog. Section 18 sets the spans and metrics.
+
+**Alternatives considered:**
+- **Logs only:** rejected, because a run spans many calls and possibly several processes, and only a trace shows it as one unit.
+
+## 10. The refund agent sample
+**Decision:** the sample is a refund agent. The model reads the refund request, a tool looks up the order, a human approves refunds above a threshold, and a fake payment API pays the refund and times out at random. The crash demo stops the process in the middle of a run and starts it again; no refund is paid twice. Section 18 sets how the sample runs.
+
+**Alternatives considered:**
+- **A chat assistant:** rejected, because it has no side effect that hurts when it is repeated, so it cannot show what the journal prevents.
+
+## 11. Project layout
+**Decision:** the projects sit flat at the repository root:
+- `AgentLedger.Common`: the contract. Tool authors and store implementers reference only this project.
+- `AgentLedger.Core`: the engine.
+- `AgentLedger.EntityFrameworkCore`: the PostgreSQL store.
+- `AgentLedger.Hosting`: the registration and the background resumer.
+- `AgentLedger.Samples.RefundAgent`: the sample host.
+- `AgentLedger.Core.Tests`, `AgentLedger.Core.IntegrationTests` and `AgentLedger.CommonTests`: the unit tests, the integration tests and the shared test helpers.
+
+`ProjectDependenciesTests` checks what restore resolved for each project, including transitive packages and shared frameworks, so a shortcut such as the engine depending on ASP.NET Core fails the build pipeline even before any code uses it.
+
+**Alternatives considered:**
+- **`src/` and `tests/` folders:** rejected, because the flat layout keeps every project one level deep and the solution file short.
+- **One package:** rejected, because a tool author should not need Entity Framework Core to implement a tool.
+
+## 12. Build, tests and tooling
+**Decision:**
+- **Target:** .NET 10, the current long-term support release.
+- **Nullable reference types:** on, because package users rely on the annotations; public methods still check their arguments.
+- **Options classes:** `public sealed` with `init` properties, because the host configures them.
+- **Package versions:** pinned in each project file; there is no central package management. The version of the library itself lives in `Directory.Build.props`.
+- **Warnings:** Debug builds treat compiler, analyzer and code style warnings as errors; the `.editorconfig` rules run in the build. A new security advisory against a pinned package stays a warning and is fixed in its own dependency bump.
+- **Banned symbols:** `BannedSymbols.txt` rejects `Guid.NewGuid()` in favour of `Guid.CreateVersion7()`, and the system clock in favour of `TimeProvider`, so expiry and timeouts can be tested with a fake clock.
+- **Tests:** xUnit v3, NSubstitute and Shouldly; the integration tests start PostgreSQL with Testcontainers. `run-tests.ps1` and `run-tests.sh` run every test project the same way locally and in GitHub Actions, where both scripts run on Linux and Windows in Debug and Release.
+
+**Alternatives considered:**
+- **.NET 11:** rejected, because it is a standard-term release.
+- **docker-compose for the test database:** rejected, because Testcontainers starts and removes the database from the test itself, so the scripts need nothing but Docker.
+- **One decision record file per decision:** rejected in favour of this single document, which keeps every decision and its alternatives readable in one place.
+
+## 13. Errors
+**Decision:** normal outcomes, including an unknown outcome of a tool call, are returned as closed records. Failures are thrown as `AgentLedgerException` with an error code: `AGL`, then `C` for a caller mistake or `S` for an internal failure, then a 4-digit error and a 2-digit variant, for example `AGLC0101-01`.
+- Only the library creates the exception: the type is sealed and its constructor is internal, and a blank code is rejected.
+- Every code, including the `S` codes for internal failures, is a public constant in `ErrorCodes`, so a caller can match on it, log it and quote it to support. Each code is a permanent part of the public API.
+- Every code is listed in `ErrorCodes.json`, and `ErrorCodesTests` fails when the source and the register disagree.
+
+**Alternatives considered:**
+- **One exception type per failure:** rejected, because a code survives serialisation across process boundaries and an exception type does not.
+- **A public constructor, so callers can throw the exception with codes of their own:** rejected, because a code outside the register would break the promise that every code is documented.
+
+## 14. Branches, issues and releases
+**Decision:** `develop` is the default branch and `main` holds the releases. Every milestone has an issue; the work happens on `feature/<issue>-Short-Title-Case-Summary` and reaches `develop` through a pull request. A release goes through `release/x.y.z`, is tagged `vx.y.z-rc.N` while it is tested and `vx.y.z` when it ships; every tag publishes the packages of its version as files of its GitHub release, a release candidate as a prerelease. The release branch renames `## vNext` in `CHANGELOG.md` to the version, such as `## 0.1.0`, before the first tag, and the release takes its notes from that section and stops when it is missing.
+
+**Alternatives considered:**
+- **Trunk-based development, with short-lived branches straight into `main`:** rejected, because a release is cut from `develop` after a round of testing, and `main` always matches the latest published package.
+
+## 15. Runs, steps and the journal
+**Decision:**
+- **Workflows:** a workflow is a class that implements `IWorkflow<TInput, TOutput>` exactly once: a `Name`, stored on every run, and `RunAsync(context, input, cancellationToken)`. A host registers it with `AddAgentLedgerWorkflow<TWorkflow>()`, which refuses a class that implements the interface twice with `AGLC0101-02`, and the catalog finds it again by the name stored on a run.
+- **Starting and resuming:** `IWorkflowRunner.StartAsync(workflow, input)` starts a run and executes it inline, so it returns the id once the run completes, fails or its host stops. It refuses a workflow that the catalog does not know under its name, as the same class, with `AGLC0101-01` before anything is stored, because such a run could never be resumed. `ResumeAsync(runId)` continues a run after its last recorded step, and `GetRunAsync(runId)` reads a run.
+- **One caller per run:** two callers that execute one run at once would both run its next step. The runner executes a run only under a lease on it (section 17), so it refuses a run that another caller or another host executes with `AGLC0302-01`.
+- **A scope per execution:** every resume creates the workflow in a new service scope and disposes the scope when the execution ends, so a workflow can depend on scoped services such as a `DbContext`.
+- **Step identity:** every step has an explicit name. A name used again in the same run is recorded as `name#2`, `name#3` and so on. On resume, the code must reach the recorded steps in the same order with the same names and must not finish before the last recorded step; otherwise the resume stops with `AGLC0201-01` and the run stays running, so the code it belongs to can still resume it.
+- **Values:** inputs, step results and outputs are stored as JSON with System.Text.Json and read back as the type the code expects. A value that no longer fits its type, such as text where a number was recorded, fails with `AGLC0202-01`. System.Text.Json reads a renamed or removed property as its default without an error, so a change of a recorded type must keep its property names while runs are unfinished. Every step returns its value as the journal reads it back, on the first attempt as well, so a workflow sees the same values and types on the first attempt as on a replay; a value that cannot be read back fails the step the same way on every attempt.
+- **Journal model:** a run holds its id, workflow name, input, status, output or error and timestamps. A step holds its position, name, status (`Started`, `Completed` or `Failed`), result or error and timestamps. `Started` is part of the model already; it is written from #3, before a call to a tool that is not safe to retry (section 5). The states have fixed numbers, because a store may save the number.
+- **Store contract:** `IJournalStore` appends a step at the position the step states and fails with `AGLS0101-01` when the position is taken; the check and the write are one atomic operation. The fencing token of section 8 builds on it.
+- **Failures:** only the code of the workflow fails a run. A step whose action throws is recorded as failed and throws `StepFailedException`, on the first attempt and on every replay, so a workflow that catches it takes the same branch every time; a workflow that does not catch it fails with the error of the step. A failed run is a normal outcome: it is returned, not thrown. Retries arrive with #3.
+- **What does not fail a run:** a store that fails to write is passed on as `AGLS0201-01`, a journal mismatch as `AGLC0201-01`, and in both cases the run stays running, so it can be resumed once the cause is fixed. A host that stops leaves the run running as well: no new step starts once the token of the run is cancelled, and a step that throws meanwhile is not recorded, because an error during a shutdown is usually caused by the shutdown.
+- **Error messages:** a recorded error keeps the type name and the message of the exception, without the stack trace. The message is stored as it is, so exceptions that steps throw should not carry secrets or personal data.
+- **Determinism:** `context.GetUtcNowAsync()` and `context.NewIdAsync()` record the time and a new id as steps, so a resumed run sees the values of its first attempt. Steps run one at a time; a step that starts while another step runs fails the run.
+- **Effectively once, so far:** a step that finished is never executed again. A plain step runs again on resume when its host stops in the middle of its body, or when the process ends between the body and its record, because nothing marks its start; section 5 closes that gap for tools that are not safe to retry.
+
+**Alternatives considered:**
+- **`StartAsync<TWorkflow>(input)`, as first planned:** replaced by `StartAsync(workflow, input)`, because C# cannot infer the input and output types from a workflow type argument alone, so every call would have needed all three type arguments.
+- **Delegates registered by name:** rejected, because a class is easier to find, to test and to give dependencies.
+- **Step positions without names:** rejected, because a code change would replay the wrong results silently instead of failing.
+- **A binary format for the journal:** rejected, because JSON can be read while a run is debugged.
+- **Last write wins in the store:** rejected, because two hosts could overwrite each other's steps.
+- **Steps that run in parallel:** postponed, because their positions would depend on the order in which they finish.
+- **The original exception type on a replay:** rejected, because the original exception no longer exists on a replay; the journal keeps only its type name and message, so both attempts throw `StepFailedException`.
+- **A store failure as a failure of the run:** rejected, because a database that is gone for a moment would fail runs whose workflow did nothing wrong, for good.
+- **Workflows resolved from the root service provider:** rejected, because every resume would leave the disposable dependencies of a workflow in the root container until the host stops, and scoped dependencies could not be resolved at all.
+
+## 16. Model calls, tools and retry budgets
+**Decision:**
+- **Model calls:** `context.CallModelAsync(name, chatClient, messages, options, budget)` sends the messages through an `IChatClient` in a named step and journals the `ChatResponse`. A model call is safe to retry, so it runs within a retry budget; an `HttpRequestException` with a 4xx status is not retried, except 408 and 429, because the provider answers it the same way every time. `AgentLedger.Common` references `Microsoft.Extensions.AI.Abstractions` 10.11.1 for it, the newest version of the .NET 10 band, so a host is not pulled onto a later family; on .NET 10 the package brings no further dependency.
+- **Tool calls of the model:** the chat client must not invoke functions itself. The workflow calls each tool the model asks for with `CallToolAsync`, so every tool call is a step of its own with the rules of its safety. A client with `FunctionInvokingChatClient` fails with `AGLC0402-01` before the call, and a response with function results fails the step, because the functions ran already.
+- **What is stored of a model call:** only the response, with the JSON options of Microsoft.Extensions.AI, because its content types are polymorphic. The messages are not stored: they are often large, they may contain personal data, and the code builds them the same way on every attempt. A response with a content type of its own, which those options do not know, cannot be stored, and the step fails; the model is not asked again.
+- **The tool contract:** `ITool<TInput, TOutput>` has a name, a `ToolPolicy` and `InvokeAsync(input, call)`; `ICheckableTool<TInput, TOutput>` adds `CheckAsync(input, call)`, which answers with the closed `ToolCheck`: `Done(output)`, `NotDone` or `Unknown`. The policy names the safety (`SafeToRetry`, `NeverRetried` or `Checkable`) and the budgets; a checkable tool without a check fails with `AGLC0401-02`.
+- **Idempotency key:** `{runId}:{stepName}`. It is the same on every attempt and every resume, so a target that deduplicates sees one request, and it reads well in the logs of the target.
+- **Write-ahead record:** a call to a tool that is never retried or checkable is appended as `Started` before the call, and `IJournalStore.CompleteStepAsync` replaces that record with the outcome, in one atomic operation that fails with `AGLS0101-03` when the position holds no started step of that name. A step thus changes at most once after it is appended. A host that stops between the record and the call leaves a call that was never made looking like an interrupted one; it is settled as an unknown outcome, which is cautious but never wrong.
+- **Unknown outcomes:** for a tool that is not safe to retry, every exception means that the outcome is unknown, including a timeout and a host that stops in the middle of the call, except `ToolRejectedException`, which a tool throws when the target answered that the call did nothing. A call that took effect but whose output cannot be stored is an unknown outcome as well, because a failed step would invite another call. A checkable tool is then checked within its check budget, on the token of the run only, so a workflow that gave up waiting does not skip the check: `Done` completes the step with the output the target knows, and `NotDone` fails it, so the workflow decides whether to call again under another step name. `Unknown`, a check that keeps failing and a tool that is never retried stop the run with `RunStatus.OutcomeUnknown` and the step with `StepStatus.OutcomeUnknown`. A started record without an outcome, left by a stopping host or a store that failed, is settled the same way on resume.
+- **`NotDone` must be certain:** a call made again under another step name gets another idempotency key, so a first request that is still on its way would take effect as well. A check answers `NotDone` only when the call can no longer take effect, for example when the target confirmed that it voided the key, and `Unknown` otherwise. A resumer checks a started call only after the lease of the host that made it expired (section 17); a host that is merely slow, for example in a long pause, could still be making the call, which is one more reason for `NotDone` to be certain.
+- **An unknown outcome ends the run:** the context remembers it, every further step throws it again, and the runner ends the run with `RunStatus.OutcomeUnknown` whether the workflow lets the exception through, catches it or wraps it. A person settles it with `IWorkflowRunner.SettleOutcomeAsync` (section 17); until then `ResumeAsync` returns the run as it is.
+- **Retry budgets:** `RetryBudget` sets the number of attempts, the timeout of each attempt and the base delay of an exponential, jittered wait. Polly (`Polly.Core`, in `AgentLedger.Core` only) runs the budget on the `TimeProvider` of the runner, so the tests move a fake clock through the timeouts. The timeout ends the wait for a call also when the call ignores its token; the abandoned call keeps running, and for a tool that is not safe to retry its outcome is unknown. Tools that are safe to retry, model calls and checks are retried; a tool that is not safe to retry has exactly one attempt, and any other budget fails with `AGLC0401-01`. Only the outcome is journaled; every failed attempt is logged.
+- **Default budgets:**
+
+| Call | Attempts | Timeout of an attempt | Base delay |
+|------|----------|-----------------------|------------|
+| Model call | 3 | 100 s, the default timeout of `HttpClient`, so a long completion is never cut shorter than the client would cut it | 2 s, enough for most rate limits to clear |
+| Tool, safe to retry | 3 | 30 s, far longer than a healthy read takes | 1 s |
+| Tool, never retried or checkable | 1 | 30 s, long enough for a payment API and short enough that a call that hangs becomes an unknown outcome while the run is watched | none |
+| Check | 3 | 10 s, ample for one lookup | 1 s |
+
+**Alternatives considered:**
+- **A chat client that journals every call by itself:** rejected, because its steps would get hidden names, and their positions would depend on what happens inside the client pipeline.
+- **Function invocation inside the model step:** rejected, because a step that is interrupted would run all its tools again, and their safety rules would not apply.
+- **Storing the prompt next to the response:** rejected for the journal; the traces of #5 show the messages of a call while it is debugged.
+- **The safety told by the interface alone:** rejected, because the safety should be readable on the tool itself, next to its budgets.
+- **A second record for the outcome of a started call:** rejected, because the positions in the journal would no longer match the calls of the workflow.
+- **Calling a tool again after its check answered `NotDone`:** rejected as an automatic step, because the first request could still be on its way to the target; the workflow can decide it.
+- **`Microsoft.Extensions.Resilience`:** rejected, because it would bring dependency injection and telemetry packages into the engine; `Polly.Core` alone is enough.
+- **A hand-written retry loop:** rejected, because Polly already handles jitter, timeouts and the fake clock.
+- **The fresh value on the first attempt:** rejected, because a replay reads the journal, and the arguments of a tool request, for one, come back as JSON elements instead of numbers and objects.
+- **A failed step for an output that cannot be stored:** rejected, because the call took effect, and a failed step invites another call.
+
+## 17. The PostgreSQL store, leases, the resumer and approvals
+**Decision:**
+- **The store:** `AgentLedger.EntityFrameworkCore` implements `IJournalStore` on PostgreSQL with EF Core and Npgsql, in the `agentledger` schema with its own migration history. A host registers it with `AddAgentLedgerPostgreSql(connectionString)` and creates the tables with `MigrateAgentLedgerDatabaseAsync()` at startup or with the idempotent SQL script of `dotnet ef migrations script --idempotent`. The store is a singleton that opens a short context per operation from a pooled factory.
+- **JSON as text:** inputs, results and outputs are stored in `text` columns, not `jsonb`, because `jsonb` reorders the keys of an object, and System.Text.Json expects the type marker of a polymorphic value, such as the content of a model response or an approval decision, as the first key.
+- **Times in UTC:** Npgsql writes only UTC times to a `timestamp with time zone`, so the context converts every time to UTC on the way in, and the claims convert their raw SQL parameters; a clock with another offset stores the same instants.
+- **Records that grow:** `WorkflowRun` and `StepRecord` are records with `required init` properties, so a field added later, such as the deadline of an approval, does not break the code that creates them.
+- **Leases and fencing:** the runner executes a run only under a lease: an owner, an expiry and a fencing token that every claim raises. Starting a run stores it with the lease of the runner, resuming claims it first, and a run that another lease holds is refused with `AGLC0302-01`. A heartbeat renews the lease every 10 seconds while the run executes, for a lease of 30 seconds, so after a failed renewal the next one still comes before the lease expires, and after a second failure the third comes at about the expiry; the runner refuses a heartbeat longer than half the lease. A renewal that fails in any way, a timeout that reads as a cancellation included, is tried again at the next heartbeat, a heartbeat that fails otherwise stops the work, and the work stops at the first heartbeat that finds the lease expired. A renewal that hangs until the timeout of the store can let the lease expire shortly before that; the tool safety rules of section 8 cover that window. Every write carries the token, and the store refuses a write under an old token with `AGLS0301-01`, so a host that lost its lease, for example after a long pause, can no longer write; a heartbeat that finds the lease taken over stops the run.
+- **Clocks:** the runner's `TimeProvider` sets the expiry, so the tests use a fake clock, and an expiry is judged by the clock of the host that claims. Fencing keeps the journal consistent when the clocks of the hosts differ, but it covers writes only: a host whose clock runs ahead by more than the lease minus the heartbeat can claim a run while its owner is still calling a tool. The safety rules of the tools keep that window safe, as in section 8: a tool that is not safe to retry has a started record, and the check of a checkable tool answers `NotDone` only when it is certain (section 16). The hosts are expected to keep their clocks in sync, for example with NTP.
+- **Atomic checks in PostgreSQL:** an append, a completion and a run update lock the row of their run (`FOR UPDATE`) and check the token and the position under the lock. A claim is one `UPDATE ... RETURNING`, and the claim of a resumer selects its candidates with `FOR UPDATE SKIP LOCKED`, so two resumers never get one run and neither waits for the other.
+- **The resumer:** `AddAgentLedgerResumer()` adds a hosted service that looks every 10 seconds and claims as many runs as it has free slots, at most 10 per look and 4 at once by default, so at most 4: running runs whose lease expired or that were enqueued, decided or settled, and waiting runs whose deadline passed. It claims the runs that changed least recently first, and a claim counts as a change, so a run that fails on every resume and stays running, as section 15 requires, waits behind the others instead of taking every claim. The claim and the slots do not take the stopping token, so a host that stops right after a claim gives every claimed run back at once, provided the claim finishes within the shutdown timeout of the host; a claim that the database holds longer leaves its leases to expire, as after a crash. `IWorkflowRunner.EnqueueAsync` stores a run without executing it and returns its id at once, for the resumer. A generic host also checks the names of the registered workflows when it starts, so a duplicated name fails the start.
+- **Approvals:** `context.WaitForApprovalAsync(name, request, expiresAfter)` stores the step as waiting, with the request and a deadline recorded on the first attempt, and the run stops with the status `Waiting`; it holds no lease and no thread while it waits. `IWorkflowRunner.DecideAsync` records an `ApprovalDecision`, approved or rejected with who decided, and sets the run running again for the next resume, which hands the decision to the workflow. The step keeps the request next to the decision, so the journal shows what was approved. Who may decide is the host's to check.
+- **Two writes, the run first:** a decision and a settlement each write the run and the step. The run is set running first, so a store that fails between the two writes leaves a running run whose step still waits or still has an unknown outcome; the next resume restores the state, and the call can be sent again. The other order would leave a waiting run whose step has its decision, which no call could move before its deadline. A waiting run whose deadline passed while no step waits or expired goes on with its decision instead of expiring.
+- **Expiry:** a run whose deadline passed without a decision ends with the status `Expired` and an error that names the approval, and the workflow does not go on. A decision after the deadline, while the run still waits, is refused with `AGLC0303-03` and expires the run as well; once a resumer expired the run, a decision is refused with `AGLC0303-01`, and with `AGLC0302-01` while a resumer holds the run.
+- **Settling an unknown outcome:** `IWorkflowRunner.SettleOutcomeAsync` records what a person found out about a call whose outcome stayed unknown: `TookEffect` completes the step with the output, so the workflow goes on without calling the tool again, and `DidNotTakeEffect` fails the step, so the workflow decides. The steps of a tool that is not safe to retry record the name of its output type, with its namespace and type arguments but without assembly versions, so a deployment between the stop and the settlement does not change it, and a `TookEffect` of another type is refused with `AGLC0304-02` before anything is written, because its output would fail on every resume or read back as default values.
+- **Integration tests:** `AgentLedger.Core.IntegrationTests` runs against PostgreSQL in Testcontainers, from the pinned image `postgres:18.7-alpine`, with one container per test run and a fresh database per test. The Windows jobs of CI skip them, because Windows runners cannot start Linux containers.
+
+**Alternatives considered:**
+- **`jsonb` columns:** rejected, because they reorder the keys of an object, which breaks the type marker of polymorphic values; nothing queries inside the JSON today.
+- **A row lock held for the whole run:** rejected, as in section 8, because a run that waits minutes for a model cannot keep a transaction open; the lease lives in columns instead.
+- **The clock of the database for the leases:** rejected for now, because the fake clock of the tests would not reach it; fencing keeps the journal consistent under clock skew, and the tool safety rules cover a call that is already running.
+- **A lease check right before each unsafe call:** rejected, because the started record has just passed the check of the fencing token under the row lock, and no check can close a pause that comes after it.
+- **One store operation for both writes of a decision:** rejected, because writing the run first makes a failure between the writes recoverable without changing the store contract.
+- **An attempt limit that fails a run that keeps failing:** rejected, because section 15 keeps such a run running until its cause is fixed; the order of the claims keeps it from blocking the others.
+- **Handing an expired approval to the workflow as an answer:** rejected, because a workflow that forgets the case would leave the run in limbo; an expired approval ends the run.
+- **A default deadline for approvals:** rejected, because how long a person may take depends on the decision.
+- **Two stacked pull requests for the store and the approvals:** rejected, because they belong to one issue.
+
+## 18. Tracing, the refund agent sample and release 0.1.0
+**Decision:**
+- **No OpenTelemetry dependency in the library:** AgentLedger emits its telemetry through the `ActivitySource` and `Meter` of the .NET runtime, as Microsoft recommends for libraries. `AgentLedgerDiagnostics` names both, so a host subscribes with `AddSource` and `AddMeter`. The meter comes from the `IMeterFactory` of the host when there is one.
+- **Spans on the generative AI conventions:** each execution of a run is an `invoke_workflow {workflow}` span with `gen_ai.operation.name` and `gen_ai.agent.name`; a tool call is an `execute_tool {tool}` span with `gen_ai.tool.name` and `gen_ai.tool.type`; any other step is a `step {name}` span. The reference is semantic-conventions-genai 0.1.0, whose documents are all marked as in development. Attributes of AgentLedger itself, such as the run id, the outcome and the safety of a tool, live under `agentledger.*`.
+- **No inference span of its own:** the step span of a model call is the parent of the `chat {model}` span that `UseOpenTelemetry()` of Microsoft.Extensions.AI records, so the token usage is recorded once, by the chat client.
+- **Replays and resumes:** a replayed step did no work and gets no span; the run span counts the replayed steps. A run stores the W3C trace context of the span that created it, the request that enqueued it or its first execution, and every later execution links to that trace instead of joining it, because a resume can come hours later on another host. An execution is a resume when the run was claimed before, which the fencing token of its lease tells: an enqueued run is stored with token 0, a started run with 1, and every claim raises it. The first execution of an enqueued run is no resume; one after a crash, a decision, a settlement or for an expiry is. The signal is close, not exact: a claim given back without executing anything, such as one a stopping resumer gives back, marks the next first execution as a resume, which telemetry can bear; an exact signal would need a marker of its own on the run.
+- **Errors and outcomes:** the run span is an error only when the run failed or AgentLedger itself failed, a lost lease included; a stopped host, a waiting approval and an expiry are outcomes, not errors. An unknown outcome is an error on its tool span, where it happened. The heartbeat of a run started inline runs inside its span, so its renewals show up there; on a resumed run they belong to no span.
+- **Retries:** each failed attempt that is tried again is an `agentledger.retry` event on the span of its step, with the attempt and the type of the error.
+- **No content:** spans and metrics carry no inputs, outputs or exception messages, because those can hold personal data; an error is named by its type or AgentLedger error code. Message content stays opt-in on the chat client.
+- **Metrics:** `agentledger.run.duration` and `agentledger.step.duration` in seconds, `agentledger.run.resumes`, `agentledger.lease.lost` and `agentledger.tool.outcome_unknown`, with tags of low cardinality only: never a run id. Token metrics stay with Microsoft.Extensions.AI. Every log line of an execution is in a scope with the run id and the workflow name.
+- **The sample:** the model step reads the request as structured output, `look-up-order` is safe to retry, refunds above 100 EUR wait for an approval, and `pay-refund` is checkable. A scripted chat client reads the requests by default, so the sample needs no API key; `Model:Provider=OpenAi` uses any OpenAI-compatible endpoint.
+- **The fake payment API as a service of its own:** it charges every call without deduplicating it, records a charge before it answers, answers 30% of the charges after the agent gave up, and lists the charges of an idempotency key, which is the check. Its charges survive a crash of the agent, which is what the crash demo counts.
+- **Docker Compose:** the agent, the payment API, PostgreSQL and the Aspire dashboard, on pinned images; the services run on the chiseled ASP.NET Core image as a non-root user, with an exec-form entrypoint. The sample keeps database spans only inside another span, so the queries of the resumer do not bury the traces of the runs.
+- **A deterministic crash:** `Demo:CrashAfterPaymentOfOrder` ends the host with `Environment.FailFast` right after the payment API answered the charge of one order, before the tool returns and so before the journal records it; the payment API answers that order on time (`FakePayments:OnTimeOrders`), so the crash never races the check of a late answer. `demo/crash-demo.ps1` runs the demo and fails unless the payment API holds exactly one charge for the run, and a CI job runs it on Linux.
+- **Packages:** `AgentLedger.Common`, `AgentLedger.Core`, `AgentLedger.Hosting` and `AgentLedger.EntityFrameworkCore`, with the symbols embedded in the assemblies, the repository commit for Source Link and package validation. The symbols are embedded because a `.snupkg` needs a symbol server, which a folder of packages does not have. The packages carry a README of their own, because package managers render neither Mermaid nor relative images.
+- **Publishing:** a `v*` tag runs `release.yml`: a test job without the tokens that publish, then a publish job in the `release` environment, which needs the approval of the owner. The publish job reads the notes from the section of the version in the changelog and stops when it is missing, packs with the version of the tag, and creates the GitHub release with the packages as its files. A run again after a failure uploads only the packages the release is missing, so a package a host may have restored already is never replaced by another build of the same version. `v0.1.0-rc.1` publishes the prerelease `0.1.0-rc.1`, and `v0.1.0` publishes `0.1.0`.
+- **Installing:** a host downloads the packages of a release into a folder and adds it as a package source, with a package source mapping that restores `AgentLedger.*` from that folder only; the README shows the `nuget.config`.
+- **Dependency floors:** the libraries stay on the lowest versions that work, `Microsoft.Extensions.AI.Abstractions` 10.11.1 and Microsoft.Extensions 10.0.15, so a host is not forced onto newer packages.
+
+**Alternatives considered:**
+- **An `AgentLedger.OpenTelemetry` package with an `AddAgentLedger()` helper:** rejected for now, because two public constants do the same without another package.
+- **An inference span of AgentLedger for model calls:** rejected, because the chat client records one already, and two would count the tokens twice.
+- **Resumed executions inside the trace that created the run:** rejected, because a trace that spans hours and hosts is hard to read and some backends drop it; a link keeps the executions apart and connected.
+- **`gen_ai.*` metrics:** rejected for now, because semantic-conventions-genai 0.1.0 renamed them, and Microsoft.Extensions.AI still emits the old names.
+- **A fake payment API inside the agent:** rejected, because the crash would wipe the charges that prove no refund was paid twice.
+- **Killing the container at a random moment for the demo:** rejected for the script, because the moment between the charge and its record lasts milliseconds; the README still shows `docker compose kill` by hand.
+- **Publishing to nuget.org:** postponed, because an account there needs a Microsoft account. The packages are ready for it: moving there takes a push step with trusted publishing, so no API key is stored.
+- **GitHub Packages:** rejected, because restoring from it needs a GitHub token, even for a public package.
+- **Project references to a clone of the repository:** rejected, because a host would get no versions and would build the libraries with the warning rules of this repository.
+- **Only `0.1.0-preview.1`:** rejected, because the issue asks for 0.1.0; the release candidate is the preview.

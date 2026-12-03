@@ -1,0 +1,67 @@
+# The refund agent sample with everything it needs, for the crash demo of the README:
+#   docker compose up --detach --build --wait
+#
+# - refund-agent: the sample host, on http://localhost:8080.
+# - fake-payments: the payment API it pays refunds with, on http://localhost:8081.
+# - postgres: the journal of the runs.
+# - dashboard: the traces, metrics and logs of both services, on http://localhost:18888.
+name: agentledger
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: agentledger
+      POSTGRES_USER: agentledger
+      # A local demo database only; the password exists nowhere else.
+      POSTGRES_PASSWORD: agentledger-demo
+    volumes:
+      # PostgreSQL 18 keeps its data below /var/lib/postgresql, in a folder per major version.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --username=agentledger --dbname=agentledger"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  dashboard:
+    image: mcr.microsoft.com/aspire/dashboard:17.0.0
+    environment:
+      # No login, because the port is bound to the loopback interface, so only this machine reaches it.
+      ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+    ports:
+      - "127.0.0.1:18888:18888"
+
+  fake-payments:
+    build:
+      context: .
+      dockerfile: AgentLedger.Samples.FakePayments/Dockerfile
+    environment:
+      # The charge of the crash demo is always answered on time, so the agent crashes after the answer.
+      FakePayments__OnTimeOrders__0: order-1002
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
+    ports:
+      - "127.0.0.1:8081:8080"
+
+  refund-agent:
+    build:
+      context: .
+      dockerfile: AgentLedger.Samples.RefundAgent/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fake-payments:
+        condition: service_started
+    environment:
+      ConnectionStrings__AgentLedger: Host=postgres;Database=agentledger;Username=agentledger;Password=agentledger-demo
+      Payments__BaseUrl: http://fake-payments:8080
+      # The refund of order-1002 crashes the host right after the payment; see the crash demo.
+      Demo__CrashAfterPaymentOfOrder: order-1002
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
+    ports:
+      - "127.0.0.1:8080:8080"
+    # Not restarted on its own: the crash demo starts it again by hand, so the restart is visible.
+    restart: "no"
+
+volumes:
+  postgres-data:

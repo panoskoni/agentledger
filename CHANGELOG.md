@@ -1,0 +1,54 @@
+# Changelog
+
+## 0.1.0
+- Adds tracing and metrics, the refund agent sample with a crash demo, and the packages of release 0.1.0. ([#5](https://github.com/panoskoni/agentledger/issues/5))
+  - Runs and steps emit spans and metrics through `System.Diagnostics`, under the names in `AgentLedgerDiagnostics`; the library references no OpenTelemetry package.
+  - Each execution of a run is an `invoke_workflow {workflow}` span, a tool call an `execute_tool {tool}` span and any other step a `step {name}` span, following semantic-conventions-genai 0.1.0, which is still in development. A replayed step gets no span, and a retry is an event on the span of its step.
+  - `WorkflowRun` gains `TraceParent`, the trace that created the run, and every later execution links to it; the PostgreSQL store keeps it in a `trace_parent` column.
+  - Spans carry no inputs, outputs or exception messages.
+  - Metrics: `agentledger.run.duration`, `agentledger.step.duration`, `agentledger.run.resumes`, `agentledger.lease.lost` and `agentledger.tool.outcome_unknown`. `WorkflowRunner` takes the `IMeterFactory` of the host.
+  - An execution counts as a resume only when an earlier one began, which the fencing token of its lease tells; `IJournalStore.CreateRunAsync` documents the token a new run starts with. A lost lease is an error on the run span however the execution began.
+  - Every log line of an execution is in a scope with the run id and the workflow name.
+  - The refund agent sample reads a request with a model, looks the order up, waits for an approval above 100 EUR and pays the refund through a fake payment API that answers late at random. It runs with a scripted model by default, or any OpenAI-compatible endpoint.
+  - `compose.yaml` runs the sample with PostgreSQL and the Aspire dashboard on this machine only, and `demo/crash-demo.ps1` crashes the agent right after the payment API answered a charge and proves the refund is paid once; CI runs the demo and packs the libraries.
+  - The libraries are packed with embedded symbols, Source Link and package validation, and `release.yml` publishes them as files of the GitHub release of each `v*` tag, after the tests ran in a job of their own; they are not on nuget.org. A release that failed halfway can be run again, and uploads only the packages it is missing.
+  - A journal created by a build before 0.1.0 must be recreated, because the initial migration changed under the same id.
+- Adds the PostgreSQL journal store, leases on runs, the background resumer and approvals. ([#4](https://github.com/panoskoni/agentledger/issues/4))
+  - `AgentLedger.EntityFrameworkCore` keeps the journal in PostgreSQL through EF Core 10.0.15 and Npgsql 10.0.4, in the `agentledger` schema. `AddAgentLedgerPostgreSql()` replaces the in-memory store, and `MigrateAgentLedgerDatabaseAsync()` applies the migrations.
+  - The PostgreSQL store stores every time in UTC, so a clock with another offset does not fail its writes.
+  - Every run executes under a lease with an owner, an expiry and a fencing token. The runner renews it every 10 seconds for 30, and refuses a heartbeat longer than half the lease; every write to the journal carries the token, and a host whose lease was taken over stops with `AGLS0301-01` without writing again. A renewal that times out is tried again, and the lease is released whatever the heartbeat did.
+  - `AddAgentLedgerResumer()` runs a background service that claims unfinished runs with `FOR UPDATE SKIP LOCKED`, so hosts that share one database never execute the same run, and a host takes over the runs of a host that died once its lease expired. A claim sends the run to the back of the queue, so runs that fail on every resume do not block the others, and a host that stops right after a claim gives the claimed runs back.
+  - `IWorkflowRunner.EnqueueAsync` stores a run without executing it, for the resumer to pick up.
+  - `IWorkflowContext.WaitForApprovalAsync` stops a run with `RunStatus.Waiting` until `IWorkflowRunner.DecideAsync` records an `ApprovalDecision`. An approval without a decision before its deadline ends the run with `RunStatus.Expired`; a late decision fails with `AGLC0303-03`, or with `AGLC0303-01` once a resumer expired the run, and decisions for a run or a step that does not wait fail with `AGLC0303-01` or `AGLC0303-02`. The step keeps the request next to the decision in `StepRecord.Request`.
+  - `IWorkflowRunner.SettleOutcomeAsync` lets a person settle a step whose outcome stayed unknown, as taken effect with its output or as not taken effect with a reason; a step that is not unknown fails with `AGLC0304-01`, and an output of another type than the tool returns fails with `AGLC0304-02`.
+  - A decision or a settlement that the store fails to record halfway can be sent again after the next resume.
+  - `AddAgentLedger()` maps the registered workflows when the host starts, so two workflows with one name fail the start with `AGLC0101-03` instead of the first resume.
+  - `WorkflowRun` and `StepRecord` are records with required init properties and gain `WaitUntil`; `StepRecord` also gains `Request` and `OutputType`, and `RunStatus` and `StepStatus` gain `Waiting` and `Expired`.
+  - Every write of `IJournalStore` takes a fencing token, and the store gains `TryClaimRunAsync`, `ClaimRunsAsync`, `RenewLeaseAsync` and `ReleaseLeaseAsync`; an implementation outside the library has to add them.
+  - `AgentLedger.Core.IntegrationTests` runs the store and two hosts against PostgreSQL 18.7 in Testcontainers. The Windows CI jobs skip them with `AGENTLEDGER_SKIP_INTEGRATION_TESTS`, because their runners cannot start Linux containers; a check that the migrations match the model runs everywhere.
+- Adds model calls, tool calls with safety rules and retry budgets. ([#3](https://github.com/panoskoni/agentledger/issues/3))
+  - `IWorkflowContext.CallModelAsync` journals the response of an `IChatClient`, so a resumed run never asks the model again for a finished step; a client that invokes functions itself is refused with `AGLC0402-01`, and a 4xx other than 408 and 429 is not retried.
+  - `IWorkflowContext.CallToolAsync` runs an `ITool` by its `ToolPolicy`: safe to retry, never retried or checkable. Every call gets the idempotency key `{runId}:{stepName}`.
+  - A tool that is not safe to retry gets a started record before its one call. A call that ends without an answer, or whose output cannot be stored, is checked by an `ICheckableTool` on the token of the run, never made again, and an outcome that stays unknown stops the run with `RunStatus.OutcomeUnknown`, whatever the workflow does with the exception.
+  - The timeout of a budget ends the wait for a call also when the call ignores its token.
+  - Every step returns its value as the journal reads it back, so the first attempt sees the same types as a replay.
+  - `IJournalStore.CompleteStepAsync` replaces a started step with its outcome, and fails with `AGLS0101-03` when another writer recorded it first.
+  - `RetryBudget` sets attempts, the timeout of each attempt and the base delay; Polly runs it on the `TimeProvider` of the runner. A policy that cannot be applied fails with `AGLC0401-01` or `AGLC0401-02`.
+  - `IWorkflowContext` gains `CallToolAsync` and `CallModelAsync`, and `IJournalStore` gains `CompleteStepAsync`; an implementation outside the library has to add them.
+  - `AgentLedger.Common` references `Microsoft.Extensions.AI.Abstractions` 10.11.1, the .NET 10 band; `AgentLedger.Core` references `Polly.Core` 8.9.1.
+- Adds durable workflow runs: journaled steps, resume after the last recorded step and the in-memory journal store. ([#2](https://github.com/panoskoni/agentledger/issues/2))
+  - `IWorkflow<TInput, TOutput>`, `IWorkflowContext`, `IWorkflowRunner` and `IJournalStore` in `AgentLedger.Common`; `WorkflowRunner` and `InMemoryJournalStore` in `AgentLedger.Core`.
+  - `AddAgentLedger()` registers the runner, the catalog and the in-memory store; `AddAgentLedgerWorkflow<TWorkflow>()` registers a workflow by its name, and every resume creates the workflow in its own service scope.
+  - A resumed run replays every finished step from the journal and stops with `AGLC0201-01` when the code no longer matches it.
+  - Only the code of a workflow fails a run. A store that fails to write (`AGLS0201-01`) and a host that stops leave the run running, and a failed step throws `StepFailedException` on the first attempt and on every replay.
+  - `StartAsync` refuses a workflow that is not registered (`AGLC0101-01`), and a second caller for a run that is executing gets `AGLC0302-01`.
+  - `GetUtcNowAsync()` and `NewIdAsync()` record the time and new ids, so a resumed run sees the values of its first attempt.
+  - Every test project writes a TRX report and a Cobertura coverage file; CI uploads them and caches the NuGet packages.
+- Adds the solution skeleton, the shared build settings and the CI workflow. ([#1](https://github.com/panoskoni/agentledger/issues/1))
+  - `AgentLedger.Common`, `AgentLedger.Core`, `AgentLedger.Hosting`, the refund agent sample host and `AgentLedger.Core.Tests`.
+  - Debug builds treat compiler, analyzer and code style warnings as errors; a new package advisory stays a warning.
+  - `BannedSymbols.txt` rejects `Guid.NewGuid()` and the system clock outside the projects whose name ends in `Tests`.
+  - `ErrorCodes.json` lists every error code; `ErrorCodesTests` keeps it in line with the source. `AgentLedgerException` is created by the library only.
+  - `ProjectDependenciesTests` checks what restore resolved for each project, including transitive packages and shared frameworks.
+  - `run-tests.ps1` and `run-tests.sh` build the solution and run every test project, and fail when they find none. CI runs both on Linux and Windows, in Debug and Release.
+  - `docs/DESIGN.md` records the decisions and the rejected alternatives, including the write-ahead record for tools that are not safe to retry and the leases on runs.

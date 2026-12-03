@@ -1,0 +1,110 @@
+{
+  "format": "AGL, then C for a caller mistake or S for an internal failure, then a 4-digit error and a 2-digit variant, for example AGLC0101-01.",
+  "codes": [
+    {
+      "code": "AGLC0101-01",
+      "name": "WorkflowNotRegistered",
+      "description": "No workflow is registered under the name stored on the run. Register the workflow with AddAgentLedgerWorkflow<TWorkflow>() before resuming its runs."
+    },
+    {
+      "code": "AGLC0101-02",
+      "name": "WorkflowTypeInvalid",
+      "description": "A type registered as a workflow does not implement IWorkflow<TInput, TOutput> exactly once. A run stores one input and one output type, so a class that implements the interface twice could be resumed through the wrong one."
+    },
+    {
+      "code": "AGLC0101-03",
+      "name": "WorkflowNameDuplicated",
+      "description": "Two registered workflows use the same name, so a run could not tell them apart."
+    },
+    {
+      "code": "AGLC0201-01",
+      "name": "JournalMismatch",
+      "description": "The workflow code no longer matches the steps recorded in the journal, usually because the code changed while runs were unfinished."
+    },
+    {
+      "code": "AGLC0202-01",
+      "name": "StepResultUnreadable",
+      "description": "A recorded value, such as a step result or the input of a run, cannot be read as the type the code expects now, usually because the type changed while runs were unfinished."
+    },
+    {
+      "code": "AGLC0301-01",
+      "name": "RunNotFound",
+      "description": "No run exists with the requested id."
+    },
+    {
+      "code": "AGLC0302-01",
+      "name": "RunAlreadyActive",
+      "description": "The run is executing already, in this runner or under the lease of another host, so a second caller would run its next step a second time. A run is executed by one caller at a time; wait for the first call to return or for the lease of the other host to expire."
+    },
+    {
+      "code": "AGLC0303-01",
+      "name": "RunNotWaiting",
+      "description": "A decision arrived for a run that does not wait for one. Only a run with the status Waiting takes a decision."
+    },
+    {
+      "code": "AGLC0303-02",
+      "name": "ApprovalNotWaiting",
+      "description": "No step of the run waits for an approval under the given name; it may have its decision already, from another person or an earlier call."
+    },
+    {
+      "code": "AGLC0303-03",
+      "name": "ApprovalExpired",
+      "description": "The decision arrived after the approval expired. The decision is not recorded, and the run ends with the status Expired."
+    },
+    {
+      "code": "AGLC0304-01",
+      "name": "OutcomeNotUnknown",
+      "description": "A settlement arrived for a step whose outcome is not unknown. Only a step with the status OutcomeUnknown, of a run with the same status, can be settled."
+    },
+    {
+      "code": "AGLC0304-02",
+      "name": "SettlementOutputMismatch",
+      "description": "A settlement that the call took effect gives an output of another type than the tool returns, so the workflow could not read it back or would read default values. Nothing is recorded, and the outcome can be settled again with the output type of the tool."
+    },
+    {
+      "code": "AGLC0401-01",
+      "name": "ToolPolicyInvalid",
+      "description": "The policy of a tool or the budget of a model call cannot be applied: a retry budget has fewer than one attempt, a negative delay or a timeout outside 10 ms to 1 day, or a tool that is not safe to retry has a budget of more than one attempt."
+    },
+    {
+      "code": "AGLC0401-02",
+      "name": "ToolCheckMissing",
+      "description": "A tool declares that it is checkable but does not implement ICheckableTool<TInput, TOutput>, so an unknown outcome could not be checked."
+    },
+    {
+      "code": "AGLC0402-01",
+      "name": "ChatClientInvokesFunctions",
+      "description": "The chat client of a model call invokes functions itself, for example through FunctionInvokingChatClient. The tool calls of the model would run inside one step, outside the tool safety rules, and again after a crash; pass a client without function invocation and call each tool with CallToolAsync."
+    },
+    {
+      "code": "AGLS0101-01",
+      "name": "StepPositionTaken",
+      "description": "Another writer already recorded a step at the same position of the run."
+    },
+    {
+      "code": "AGLS0101-02",
+      "name": "StepOutOfOrder",
+      "description": "A step was appended after a position that has no step yet, so the journal would have a gap."
+    },
+    {
+      "code": "AGLS0101-03",
+      "name": "StepNotStarted",
+      "description": "The outcome of a step was to replace its started, waiting or unknown record, but the position holds no such step with that name; another writer recorded the outcome, the decision or the settlement first."
+    },
+    {
+      "code": "AGLS0102-01",
+      "name": "UnexpectedStepState",
+      "description": "The journal holds a step in a state the replay cannot continue from."
+    },
+    {
+      "code": "AGLS0201-01",
+      "name": "JournalWriteFailed",
+      "description": "The journal store failed to write a step or the outcome of a run. The run stays running and can be resumed once the store works again; the inner exception is the error of the store."
+    },
+    {
+      "code": "AGLS0301-01",
+      "name": "LeaseLost",
+      "description": "The lease of this host on the run was taken over by another host, usually because this host did not renew it in time. This host may no longer write to the run, and the other host continues it."
+    }
+  ]
+}
