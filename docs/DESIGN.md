@@ -17,6 +17,7 @@ This document records the decisions behind AgentLedger and the alternatives that
 12. [Build, tests and tooling](#12-build-tests-and-tooling)
 13. [Errors](#13-errors)
 14. [Branches, issues and releases](#14-branches-issues-and-releases)
+15. [Runs, steps and the journal](#15-runs-steps-and-the-journal)
 
 ## 1. Purpose
 An agent workflow chains model calls and tool calls, and any of them can fail halfway: a process restarts during a deployment, a tool call times out, a host runs out of memory. Most agent frameworks then either start the run again, which repeats work that already happened (a second refund, a second email), or drop the run.
@@ -139,3 +140,23 @@ Together these rules make every step effectively once: a finished step is never 
 
 **Alternatives considered:**
 - **Trunk-based development, with short-lived branches straight into `main`:** rejected, because a release is cut from `develop` after a round of testing, and `main` always matches the latest published package.
+
+## 15. Runs, steps and the journal
+**Decision:**
+- **Workflows:** a workflow is a class that implements `IWorkflow<TInput, TOutput>`: a `Name`, stored on every run, and `RunAsync(context, input, cancellationToken)`. A host registers it with `AddAgentLedgerWorkflow<TWorkflow>()`, and the catalog finds it again by the name stored on a run.
+- **Starting and resuming:** `IWorkflowRunner.StartAsync(workflow, input)` starts a run and returns its id, `ResumeAsync(runId)` continues a run after its last recorded step, and `GetRunAsync(runId)` reads a run.
+- **Step identity:** every step has an explicit name. A name used again in the same run is recorded as `name#2`, `name#3` and so on. On resume, the code must reach the recorded steps in the same order with the same names and must not finish before the last recorded step; otherwise the resume stops with `AGLC0201-01` and the run stays running, so the code it belongs to can still resume it.
+- **Values:** inputs, step results and outputs are stored as JSON with System.Text.Json and read back as the type the code expects. A value whose type changed shape fails with `AGLC0202-01`.
+- **Journal model:** a run holds its id, workflow name, input, status, output or error and timestamps. A step holds its position, name, status (`Started`, `Completed` or `Failed`), result or error and timestamps. `Started` is part of the model already; it is written from #3, before a call to a tool that is not safe to retry (section 5).
+- **Store contract:** `IJournalStore` appends a step at the position the step states and fails with `AGLS0101-01` when the position is taken; the check and the write are one atomic operation. The fencing token of section 8 builds on it.
+- **Failures:** a step that throws is recorded as failed, and the run fails with its error. A failed run is a normal outcome: it is returned, not thrown. A host that stops leaves the run running. Retries arrive with #3.
+- **Determinism:** `context.GetUtcNowAsync()` and `context.NewIdAsync()` record the time and a new id as steps, so a resumed run sees the values of its first attempt. Steps run one at a time; a step that starts while another step runs fails the run.
+- **Effectively once, so far:** a step that finished is never executed again. A plain step whose host stops in the middle of its body runs again on resume, because nothing marks its start; section 5 closes that gap for tools that are not safe to retry.
+
+**Alternatives considered:**
+- **`StartAsync<TWorkflow>(input)`, as first planned:** replaced by `StartAsync(workflow, input)`, because C# cannot infer the input and output types from a workflow type argument alone, so every call would have needed all three type arguments.
+- **Delegates registered by name:** rejected, because a class is easier to find, to test and to give dependencies.
+- **Step positions without names:** rejected, because a code change would replay the wrong results silently instead of failing.
+- **A binary format for the journal:** rejected, because JSON can be read while a run is debugged.
+- **Last write wins in the store:** rejected, because two hosts could overwrite each other's steps.
+- **Steps that run in parallel:** postponed, because their positions would depend on the order in which they finish.
