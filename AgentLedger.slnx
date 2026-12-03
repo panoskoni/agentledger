@@ -9,4 +9,5 @@
   <Project Path="AgentLedger.CommonTests/AgentLedger.CommonTests.csproj" />
   <Project Path="AgentLedger.Core.Tests/AgentLedger.Core.Tests.csproj" />
   <Project Path="AgentLedger.Core.IntegrationTests/AgentLedger.Core.IntegrationTests.csproj" />
+  <Project Path="AgentLedger.Samples.RefundAgent.Tests/AgentLedger.Samples.RefundAgent.Tests.csproj" />
 </Solution>
