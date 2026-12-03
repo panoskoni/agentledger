@@ -57,4 +57,9 @@ public static class ErrorCodes
     /// The journal holds a step in a state the replay cannot continue from.
     /// </summary>
     public const string UnexpectedStepState = "AGLS0102-01";
+
+    /// <summary>
+    /// The journal store failed to write a step or the outcome of a run; the run stays running.
+    /// </summary>
+    public const string JournalWriteFailed = "AGLS0201-01";
 }

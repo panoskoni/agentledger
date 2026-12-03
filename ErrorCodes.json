@@ -45,6 +45,11 @@
       "code": "AGLS0102-01",
       "name": "UnexpectedStepState",
       "description": "The journal holds a step in a state the replay cannot continue from."
+    },
+    {
+      "code": "AGLS0201-01",
+      "name": "JournalWriteFailed",
+      "description": "The journal store failed to write a step or the outcome of a run. The run stays running and can be resumed once the store works again; the inner exception is the error of the store."
     }
   ]
 }

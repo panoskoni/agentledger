@@ -6,7 +6,10 @@ namespace AgentLedger.Common.Abstractions;
 /// Stores runs and their steps.
 /// </summary>
 /// <remarks>
-/// A step is never changed once it is appended; only its run changes state.
+/// - A step is never changed once it is appended; only its run changes state.
+/// - When a write throws anything other than <see cref="Exceptions.AgentLedgerException"/>, the
+///   runner passes it on as <c>AGLS0201-01</c> and the run stays running, so a store that fails for
+///   a moment never fails a run.
 /// </remarks>
 public interface IJournalStore
 {

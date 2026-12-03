@@ -94,15 +94,15 @@ public class WorkflowRunner(
         CancellationToken cancellationToken)
     {
         var context = new WorkflowContext(run.RunId, recordedSteps, journal, timeProvider);
+        WorkflowRun finished;
+        Exception? failure = null;
 
         try
         {
             var output = await workflow.RunAsync(context, input, cancellationToken);
             context.EnsureEveryRecordedStepWasReplayed();
 
-            var completed = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), UpdatedAt = timeProvider.GetUtcNow() };
-            await journal.UpdateRunAsync(completed, CancellationToken.None);
-            logger.LogInformation("Run {RunId} of workflow {WorkflowName} completed.", run.RunId, run.WorkflowName);
+            finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), UpdatedAt = timeProvider.GetUtcNow() };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -111,19 +111,28 @@ public class WorkflowRunner(
             logger.LogInformation("Run {RunId} of workflow {WorkflowName} stopped before it finished; it resumes after its last recorded step.", run.RunId, run.WorkflowName);
             throw;
         }
-        catch (AgentLedgerException)
+        catch (Exception exception) when (exception is not AgentLedgerException)
         {
-            // A journal mismatch or a conflict with another writer is not a failure of the workflow:
-            // the run stays running, so it can be resumed once the cause is fixed.
-            throw;
-        }
-        catch (Exception exception)
-        {
-            // A failed workflow is a normal outcome: it is recorded on the run and not thrown.
+            // Only the code of the workflow gets here: a step that failed or the workflow itself.
+            // A failed workflow is a normal outcome, so it is recorded on the run and not thrown.
+            // A journal mismatch, a conflict with another writer and a store that fails are
+            // AgentLedgerExceptions instead: they pass on and the run stays running, so it can be
+            // resumed once the cause is fixed.
             var error = exception is StepFailedException stepFailure ? stepFailure.Error : RecordedError.From(exception);
-            var failed = run with { Status = RunStatus.Failed, Error = error, UpdatedAt = timeProvider.GetUtcNow() };
-            await journal.UpdateRunAsync(failed, CancellationToken.None);
-            logger.LogWarning(exception, "Run {RunId} of workflow {WorkflowName} failed.", run.RunId, run.WorkflowName);
+            finished = run with { Status = RunStatus.Failed, Error = error, UpdatedAt = timeProvider.GetUtcNow() };
+            failure = exception;
+        }
+
+        // CancellationToken.None, because the outcome must be stored even when the host is stopping.
+        await JournalWriter.WriteAsync(() => journal.UpdateRunAsync(finished, CancellationToken.None), $"the outcome of run {run.RunId}");
+
+        if (failure is null)
+        {
+            logger.LogInformation("Run {RunId} of workflow {WorkflowName} completed.", run.RunId, run.WorkflowName);
+        }
+        else
+        {
+            logger.LogWarning(failure, "Run {RunId} of workflow {WorkflowName} failed.", run.RunId, run.WorkflowName);
         }
     }
 

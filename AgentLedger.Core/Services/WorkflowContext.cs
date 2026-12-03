@@ -108,10 +108,15 @@ internal sealed class WorkflowContext(
     {
         var startedAt = timeProvider.GetUtcNow();
         TResult result;
+        string resultJson;
 
         try
         {
             result = await action(cancellationToken);
+
+            // Inside the try, because a result that cannot be stored fails the step the same way
+            // on every attempt.
+            resultJson = JournalSerializer.Serialize(result);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -120,14 +125,14 @@ internal sealed class WorkflowContext(
             // be written even when the host is stopping.
             var error = RecordedError.From(exception);
             var failed = new StepRecord(RunId, sequence, stepName, StepStatus.Failed, ResultJson: null, error, startedAt, timeProvider.GetUtcNow());
-            await journal.AppendStepAsync(failed, CancellationToken.None);
+            await JournalWriter.WriteAsync(() => journal.AppendStepAsync(failed, CancellationToken.None), $"the failure of step '{stepName}' of run {RunId}");
             throw new StepFailedException(stepName, error, exception);
         }
 
         // CancellationToken.None, because a step that finished must be recorded even when the host
         // is stopping; otherwise it would run again on resume.
-        var completed = new StepRecord(RunId, sequence, stepName, StepStatus.Completed, JournalSerializer.Serialize(result), Error: null, startedAt, timeProvider.GetUtcNow());
-        await journal.AppendStepAsync(completed, CancellationToken.None);
+        var completed = new StepRecord(RunId, sequence, stepName, StepStatus.Completed, resultJson, Error: null, startedAt, timeProvider.GetUtcNow());
+        await JournalWriter.WriteAsync(() => journal.AppendStepAsync(completed, CancellationToken.None), $"step '{stepName}' of run {RunId}");
 
         return result;
     }

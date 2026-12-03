@@ -85,6 +85,46 @@ public class WorkflowRunnerTests
         (await _journal.GetStepsAsync(workflow.LastRunId, TestToken)).Count.ShouldBe(2);
     }
 
+    // A store that fails for a moment is not a failure of the workflow: the run must stay
+    // resumable, and the caller must learn that the store failed.
+    [Fact]
+    public async Task StartAsync_WhenTheStoreFailsToRecordTheOutcome_ShouldThrowJournalWriteFailedAndKeepTheRunRunning()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextUpdateTo(RunStatus.Completed);
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        var sut = CreateRunner(journal);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, StepCount, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        (await _journal.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // The failure of the store must not replace the failure of the step: nothing is recorded, the
+    // run stays running, and a resume runs the step again and records its own outcome.
+    [Fact]
+    public async Task StartAsync_WhenTheStoreFailsToRecordAFailedStep_ShouldThrowJournalWriteFailedAndKeepTheRunRunning()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextAppendOf("charge");
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("failing", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync<int>("charge", _ => throw new InvalidOperationException("The card was declined."), token);
+        });
+        var sut = CreateRunner(journal);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, 1, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
     #endregion
 
     #region ResumeAsync
@@ -220,10 +260,53 @@ public class WorkflowRunnerTests
         calls.ShouldBe(0);
     }
 
+    // Once the store works again, the run must finish from the journal: every step was recorded
+    // before the store failed, so none of them may run again.
+    [Fact]
+    public async Task ResumeAsync_AfterTheStoreFailedToRecordTheOutcome_ShouldCompleteWithoutRunningAnyStepAgain()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextUpdateTo(RunStatus.Completed);
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner(journal).StartAsync(workflow, StepCount, TestToken));
+
+        // Act
+        var run = await CreateRunner(journal).ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("15");
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // A step whose record is lost, because the store failed or the process died right after the
+    // body, leaves no trace in the journal. It runs again on resume, as the documentation states,
+    // and every other step still runs exactly once.
+    [Fact]
+    public async Task ResumeAsync_GivenAStepWhoseRecordWasLost_ShouldRunOnlyThatStepAgain()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextAppendOf("step-2");
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner(journal).StartAsync(workflow, StepCount, TestToken));
+
+        // Act
+        var run = await CreateRunner(journal).ResumeAsync(workflow.LastRunId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        _counter.CountOf(2).ShouldBe(2);
+        new[] { 0, 1, 3, 4 }.Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
     #endregion
 
-    private WorkflowRunner CreateRunner()
+    private WorkflowRunner CreateRunner(IJournalStore? journal = null)
     {
-        return new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+        return new WorkflowRunner(journal ?? _journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
     }
 }
