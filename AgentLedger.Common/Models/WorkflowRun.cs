@@ -54,4 +54,10 @@ public sealed record WorkflowRun
     /// <see cref="RunStatus.Waiting"/>.
     /// </summary>
     public DateTimeOffset? WaitUntil { get; init; }
+
+    /// <summary>
+    /// The W3C trace context of the span that created the run, if there was one, so every later
+    /// execution of the run links to that trace; it never changes.
+    /// </summary>
+    public string? TraceParent { get; init; }
 }

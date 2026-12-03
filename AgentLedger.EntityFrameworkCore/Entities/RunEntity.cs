@@ -27,6 +27,8 @@ internal sealed class RunEntity
 
     public DateTimeOffset? WaitUntil { get; set; }
 
+    public string? TraceParent { get; set; }
+
     public string? LeaseOwner { get; set; }
 
     public DateTimeOffset? LeaseExpiresAt { get; set; }
