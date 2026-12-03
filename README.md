@@ -185,7 +185,8 @@ services.AddChatClient(innerClient).UseOpenTelemetry();
 
 - **Spans:** each execution of a run is an `invoke_workflow {workflow}` span, a tool call an `execute_tool {tool}` span and any other step a `step {name}` span, following the OpenTelemetry semantic conventions for generative AI (semantic-conventions-genai 0.1.0). Those conventions are still marked as in development, so attribute names can change; the changelog notes every change.
 - **Model calls:** the step span of a model call is the parent of the `chat {model}` span that `UseOpenTelemetry()` records, so the token usage is recorded once, by the chat client.
-- **Resumes:** a replayed step gets no span; the run span counts the replayed steps. A run stores the trace that created it, and every later execution, on any host, links to that trace.
+- **Resumes:** a replayed step gets no span; the run span counts the replayed steps. A run stores the trace that created it, and every later execution, on any host, links to that trace. `agentledger.run.resumed` and the resume counter mark executions that an earlier execution had started, such as after a crash or a decision; the first execution of an enqueued run is not one.
+- **Errors:** the run span is an error when the run failed or its lease was lost; an unknown outcome is an error on its tool span, and a waiting approval or an expiry is an outcome, not an error.
 - **Retries:** each failed attempt that is tried again is an `agentledger.retry` event on the span of its step.
 - **No content:** spans carry no inputs, outputs or exception messages; an error is named by its type or AgentLedger error code. Message content stays opt-in on the chat client, through `EnableSensitiveData`.
 - **Metrics:** `agentledger.run.duration` and `agentledger.step.duration` in seconds, by workflow, kind of step and outcome; `agentledger.run.resumes`, `agentledger.lease.lost` and `agentledger.tool.outcome_unknown` as counters.
@@ -300,7 +301,7 @@ By hand, the same steps are:
 
 The run completes with the charge of step 2, and the payment API still holds exactly one charge for it. A real crash works the same way: `docker compose kill refund-agent` in the middle of a refund stops the host without a graceful shutdown, and `docker compose start refund-agent` lets the resumer finish the run. In the dashboard, the trace of the resumed run links to the trace of the request that started it.
 
-`docker compose down --volumes` removes the services and the journal.
+`docker compose down --volumes` removes the services and the journal. The schema of the journal changed until 0.1.0 under the same initial migration, so a journal created by an earlier build must be removed this way before the sample runs again.
 
 ## TODOs
 - [x] #1 Solution skeleton, build settings and CI
