@@ -19,4 +19,13 @@
     <ProjectReference Include="..\AgentLedger.Common\AgentLedger.Common.csproj" />
   </ItemGroup>
 
+  <!-- The Design package turns on the runtimeconfig.json that dotnet-ef needs to load this project on
+       its own, and the SDK then packs it too; a library package has no use for it, so it stays in bin
+       and out of the package. -->
+  <Target Name="LeaveRuntimeConfigOutOfPackage" AfterTargets="AddRuntimeConfigFileToBuiltProjectOutputGroupOutput">
+    <ItemGroup>
+      <BuiltProjectOutputGroupOutput Remove="$(ProjectRuntimeConfigFilePath)" />
+    </ItemGroup>
+  </Target>
+
 </Project>
