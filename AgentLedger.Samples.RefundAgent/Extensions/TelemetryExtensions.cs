@@ -31,7 +31,8 @@ internal static class TelemetryExtensions
                 .AddSource(ChatClientTelemetryName)
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()
-                .AddNpgsql())
+                .AddNpgsql()
+                .SetSampler(new ParentBasedSampler(new SkipStandaloneDatabaseSpansSampler())))
             .WithMetrics(metrics => metrics
                 .AddMeter(AgentLedgerDiagnostics.MeterName)
                 .AddMeter(ChatClientTelemetryName)
@@ -45,5 +46,18 @@ internal static class TelemetryExtensions
         }
 
         return services;
+    }
+
+    // The resumer looks for runs every 10 seconds, and each of its queries would be a trace of its
+    // own that buries the traces of the runs. A database span is kept only inside another span, such
+    // as the span of a run or a request; the parent-based sampler applies this to the root spans.
+    private sealed class SkipStandaloneDatabaseSpansSampler : Sampler
+    {
+        private const string NpgsqlSpanName = "postgresql";
+
+        public override SamplingResult ShouldSample(in SamplingParameters samplingParameters)
+        {
+            return new SamplingResult(samplingParameters.Name == NpgsqlSpanName ? SamplingDecision.Drop : SamplingDecision.RecordAndSample);
+        }
     }
 }
