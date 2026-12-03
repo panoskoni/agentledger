@@ -1,9 +1,12 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Reflection;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
+using AgentLedger.Core.Diagnostics;
 using AgentLedger.Core.Helpers;
 using AgentLedger.Core.Options;
 using Microsoft.Extensions.Logging;
@@ -28,6 +31,7 @@ public class WorkflowRunner : IWorkflowRunner
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
     private readonly WorkflowRunnerOptions _options;
+    private readonly RunTelemetry _telemetry;
 
     // The runs this runner executes right now. The lease keeps other hosts away; this keeps two
     // callers in this process apart before either of them holds the lease.
@@ -38,18 +42,21 @@ public class WorkflowRunner : IWorkflowRunner
     /// <param name="timeProvider">The clock of the steps and the leases.</param>
     /// <param name="logger">Optional: a host that registers no logging gets a runner that logs nothing.</param>
     /// <param name="options">Optional: the lease settings; <c>null</c> for the defaults.</param>
+    /// <param name="meterFactory">Optional: the meter factory of the host, which owns the meter of the metrics; <c>null</c> for a meter of the process.</param>
     public WorkflowRunner(
         IJournalStore journal,
         IWorkflowCatalog catalog,
         TimeProvider timeProvider,
         ILogger<WorkflowRunner>? logger = null,
-        WorkflowRunnerOptions? options = null)
+        WorkflowRunnerOptions? options = null,
+        IMeterFactory? meterFactory = null)
     {
         _journal = journal;
         _catalog = catalog;
         _timeProvider = timeProvider;
         _logger = logger ?? NullLogger<WorkflowRunner>.Instance;
         _options = options ?? new WorkflowRunnerOptions();
+        _telemetry = new RunTelemetry(meterFactory);
 
         // At most half the lease, so after one renewal that fails, the next one comes no later than
         // about when the lease expires; the default of a third leaves a margin before it.
@@ -93,7 +100,12 @@ public class WorkflowRunner : IWorkflowRunner
         ArgumentException.ThrowIfNullOrWhiteSpace(workflow.Name);
         await EnsureRegisteredAsync(workflow, cancellationToken);
 
-        var run = CreateRun(workflow, input);
+        var created = CreateRun(workflow, input);
+
+        // The span of the first execution starts before the run is stored, so the run stores it as
+        // the trace every later execution links to.
+        using var activity = RunTelemetry.StartRun(created, resumed: false);
+        var run = created with { TraceParent = RunTelemetry.CurrentTraceParent() };
         var lease = new RunLease { RunId = run.RunId, Owner = Owner, FencingToken = 1, ExpiresAt = run.CreatedAt + _options.LeaseDuration };
 
         // Claimed before the run is stored, and stored with the lease of this runner, so no caller
@@ -101,17 +113,16 @@ public class WorkflowRunner : IWorkflowRunner
         ClaimLocally(run.RunId);
         try
         {
-            await _journal.CreateRunAsync(run, lease, cancellationToken);
-            _logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
+            await TrackExecutionAsync(activity, run.WorkflowName, async () =>
+            {
+                await _journal.CreateRunAsync(run, lease, cancellationToken);
+                _logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
 
-            await RunUnderLeaseAsync(
-                lease,
-                async token =>
-                {
-                    await ExecuteAsync(workflow, run, input, recordedSteps: [], lease.FencingToken, token);
-                    return true;
-                },
-                cancellationToken);
+                return await RunUnderLeaseAsync(
+                    lease,
+                    token => ExecuteAsync(workflow, run, input, recordedSteps: [], lease.FencingToken, activity, token),
+                    cancellationToken);
+            });
         }
         finally
         {
@@ -143,7 +154,7 @@ public class WorkflowRunner : IWorkflowRunner
                     ErrorCodes.RunAlreadyActive,
                     $"Run {runId} is executing under the lease of another host; it can be resumed once that lease ends.");
 
-            return await ResumeUnderLeaseAsync(lease, cancellationToken);
+            return await ResumeUnderLeaseAsync(lease, RunTelemetry.TriggerCaller, cancellationToken);
         }
         finally
         {
@@ -225,7 +236,7 @@ public class WorkflowRunner : IWorkflowRunner
 
         try
         {
-            return await ResumeUnderLeaseAsync(lease, cancellationToken);
+            return await ResumeUnderLeaseAsync(lease, RunTelemetry.TriggerResumer, cancellationToken);
         }
         finally
         {
@@ -260,7 +271,11 @@ public class WorkflowRunner : IWorkflowRunner
             InputJson = JournalSerializer.Serialize(input),
             Status = RunStatus.Running,
             CreatedAt = now,
-            UpdatedAt = now
+            UpdatedAt = now,
+
+            // The span that creates the run: the request that enqueued it, or the first execution
+            // of a run that starts inline.
+            TraceParent = RunTelemetry.CurrentTraceParent()
         };
     }
 
@@ -418,18 +433,35 @@ public class WorkflowRunner : IWorkflowRunner
         _activeRuns.TryRemove(runId, out _);
     }
 
-    private Task<WorkflowRun> ResumeUnderLeaseAsync(RunLease lease, CancellationToken cancellationToken)
+    // The trigger says who resumes the run, a caller or the resumer, for the metrics.
+    private Task<WorkflowRun> ResumeUnderLeaseAsync(RunLease lease, string trigger, CancellationToken cancellationToken)
     {
-        return RunUnderLeaseAsync(lease, token => ExecuteStoredRunAsync(lease, token), cancellationToken);
+        return RunUnderLeaseAsync(lease, token => ExecuteStoredRunAsync(lease, trigger, token), cancellationToken);
     }
 
-    private async Task<WorkflowRun> ExecuteStoredRunAsync(RunLease lease, CancellationToken cancellationToken)
+    private async Task<WorkflowRun> ExecuteStoredRunAsync(RunLease lease, string trigger, CancellationToken cancellationToken)
     {
         // Read again under the lease, because another host may have finished the run between the
         // first read and the claim.
-        var run = await _journal.GetRunAsync(lease.RunId, cancellationToken)
+        var stored = await _journal.GetRunAsync(lease.RunId, cancellationToken)
             ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {lease.RunId}.");
 
+        // A run that another host finished meanwhile, or that waits before its deadline, has nothing
+        // to execute, so it gets no span either.
+        if (stored.Status is not RunStatus.Running && !IsExpired(stored))
+        {
+            return stored;
+        }
+
+        using var activity = RunTelemetry.StartRun(stored, resumed: true);
+        _telemetry.CountResume(stored.WorkflowName, trigger);
+
+        return await TrackExecutionAsync(activity, stored.WorkflowName, () => ExecuteStoredRunAsync(stored, lease, activity, cancellationToken));
+    }
+
+    private async Task<WorkflowRun> ExecuteStoredRunAsync(WorkflowRun stored, RunLease lease, Activity? activity, CancellationToken cancellationToken)
+    {
+        var run = stored;
         if (IsExpired(run))
         {
             var steps = await _journal.GetStepsAsync(run.RunId, cancellationToken);
@@ -469,9 +501,26 @@ public class WorkflowRunner : IWorkflowRunner
         // execution is entered through reflection, once per resume.
         var workflowInterface = WorkflowTypes.GetWorkflowInterface(workflow.GetType());
         var resume = s_resumeTypedMethod.MakeGenericMethod(workflowInterface.GetGenericArguments());
-        await (Task)resume.Invoke(this, [workflow, run, recordedSteps, lease.FencingToken, cancellationToken])!;
 
-        return (await _journal.GetRunAsync(run.RunId, cancellationToken))!;
+        return await (Task<WorkflowRun>)resume.Invoke(this, [workflow, run, recordedSteps, lease.FencingToken, activity, cancellationToken])!;
+    }
+
+    // Records how an execution of a run ended, also when it ended with an exception.
+    private async Task<WorkflowRun> TrackExecutionAsync(Activity? activity, string workflowName, Func<Task<WorkflowRun>> execution)
+    {
+        var startedAt = _timeProvider.GetTimestamp();
+        try
+        {
+            var run = await execution();
+            _telemetry.EndRun(activity, workflowName, run, _timeProvider.GetElapsedTime(startedAt));
+
+            return run;
+        }
+        catch (Exception exception)
+        {
+            _telemetry.EndRun(activity, workflowName, exception, _timeProvider.GetElapsedTime(startedAt));
+            throw;
+        }
     }
 
     // Runs the work on a run while a heartbeat renews the lease, and releases the lease at the end.
@@ -487,8 +536,15 @@ public class WorkflowRunner : IWorkflowRunner
         {
             return await work(workCancellation.Token);
         }
+        catch (AgentLedgerException exception) when (exception.ErrorCode == ErrorCodes.LeaseLost)
+        {
+            // A write under an old fencing token: another host took the run over.
+            _telemetry.CountLeaseLost();
+            throw;
+        }
         catch (OperationCanceledException exception) when (leaseLost.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
+            _telemetry.CountLeaseLost();
             throw new AgentLedgerException(
                 ErrorCodes.LeaseLost,
                 $"The lease of {Owner} on run {lease.RunId} was lost: another host took it over, or it could not be renewed before it expired. The run goes on under the next host that claims it.",
@@ -581,22 +637,28 @@ public class WorkflowRunner : IWorkflowRunner
 
     // Async, so an input that cannot be read fails the returned task instead of throwing inside the
     // reflection call, which would wrap the exception in a TargetInvocationException.
-    private async Task ResumeTypedAsync<TInput, TOutput>(object workflow, WorkflowRun run, IReadOnlyList<StepRecord> recordedSteps, long fencingToken, CancellationToken cancellationToken)
+    private async Task<WorkflowRun> ResumeTypedAsync<TInput, TOutput>(object workflow, WorkflowRun run, IReadOnlyList<StepRecord> recordedSteps, long fencingToken, Activity? activity, CancellationToken cancellationToken)
     {
         var input = JournalSerializer.Deserialize<TInput>(run.InputJson, $"the input of run {run.RunId}");
 
-        await ExecuteAsync((IWorkflow<TInput, TOutput>)workflow, run, input, recordedSteps, fencingToken, cancellationToken);
+        return await ExecuteAsync((IWorkflow<TInput, TOutput>)workflow, run, input, recordedSteps, fencingToken, activity, cancellationToken);
     }
 
-    private async Task ExecuteAsync<TInput, TOutput>(
+    // Executes the workflow and returns the run as its outcome was stored; the span of the execution
+    // gets the count of the steps that were replayed.
+    private async Task<WorkflowRun> ExecuteAsync<TInput, TOutput>(
         IWorkflow<TInput, TOutput> workflow,
         WorkflowRun run,
         TInput input,
         IReadOnlyList<StepRecord> recordedSteps,
         long fencingToken,
+        Activity? activity,
         CancellationToken cancellationToken)
     {
-        var context = new WorkflowContext(run.RunId, recordedSteps, _journal, _timeProvider, _logger, fencingToken, cancellationToken);
+        // Every log line of the execution names the run, so the logs of a run that moved between
+        // hosts can be put together.
+        using var logScope = _logger.BeginScope(new Dictionary<string, object> { ["RunId"] = run.RunId, ["WorkflowName"] = run.WorkflowName });
+        var context = new WorkflowContext(run.RunId, run.WorkflowName, recordedSteps, _journal, _timeProvider, _logger, _telemetry, fencingToken, cancellationToken);
         WorkflowRun finished;
         Exception? failure = null;
 
@@ -651,6 +713,10 @@ public class WorkflowRunner : IWorkflowRunner
             finished = run with { Status = RunStatus.Failed, Error = error, UpdatedAt = _timeProvider.GetUtcNow() };
             failure = exception;
         }
+        finally
+        {
+            RunTelemetry.SetReplayedSteps(activity, context.ReplayedSteps);
+        }
 
         // CancellationToken.None, because the outcome must be stored even when the host is stopping.
         await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(finished, fencingToken, CancellationToken.None), $"the outcome of run {run.RunId}");
@@ -671,5 +737,7 @@ public class WorkflowRunner : IWorkflowRunner
         {
             _logger.LogWarning(failure, "Run {RunId} of workflow {WorkflowName} failed.", run.RunId, run.WorkflowName);
         }
+
+        return finished;
     }
 }

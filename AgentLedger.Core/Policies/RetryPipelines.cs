@@ -1,6 +1,7 @@
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
+using AgentLedger.Core.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Polly;
 using Polly.Retry;
@@ -56,6 +57,7 @@ internal static class RetryPipelines
                     && shouldRetry(exception)),
                 OnRetry = arguments =>
                 {
+                    RunTelemetry.AddRetryEvent(arguments.AttemptNumber + 1, arguments.Outcome.Exception, arguments.RetryDelay);
                     logger.LogWarning(
                         arguments.Outcome.Exception,
                         "Attempt {Attempt} of {Description} failed; the next attempt starts in {Delay}.",
