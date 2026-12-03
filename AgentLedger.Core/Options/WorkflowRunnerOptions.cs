@@ -26,7 +26,8 @@ public sealed class WorkflowRunnerOptions
     public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// How often a runner renews the leases of the runs it executes. 10 seconds by default.
+    /// How often a runner renews the leases of the runs it executes. 10 seconds by default, and at
+    /// most half of <see cref="LeaseDuration"/>.
     /// </summary>
     // A third of the lease duration, so a lease survives two renewals that fail in a row, for
     // example while the database fails over.

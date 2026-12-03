@@ -311,13 +311,16 @@ public class WorkflowRunnerTests
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
     }
 
-    // A heartbeat that is not shorter than the lease could never keep it, so the runner must refuse
-    // such options at once.
-    [Fact]
-    public void Constructor_GivenAHeartbeatAsLongAsTheLease_ShouldThrowArgumentOutOfRangeException()
+    // A heartbeat longer than half the lease loses the lease to a single late or failed renewal, so
+    // the runner must refuse such options at once.
+    [Theory]
+    [InlineData(30)]
+    [InlineData(29)]
+    [InlineData(16)]
+    public void Constructor_GivenAHeartbeatLongerThanHalfTheLease_ShouldThrowArgumentOutOfRangeException(int heartbeatSeconds)
     {
         // Arrange
-        var options = new WorkflowRunnerOptions { LeaseDuration = TimeSpan.FromSeconds(30), HeartbeatInterval = TimeSpan.FromSeconds(30) };
+        var options = new WorkflowRunnerOptions { LeaseDuration = TimeSpan.FromSeconds(30), HeartbeatInterval = TimeSpan.FromSeconds(heartbeatSeconds) };
 
         // Act & Assert
         Should.Throw<ArgumentOutOfRangeException>(() => new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, options));

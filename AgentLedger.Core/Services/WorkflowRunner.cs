@@ -51,11 +51,13 @@ public class WorkflowRunner : IWorkflowRunner
         _logger = logger ?? NullLogger<WorkflowRunner>.Instance;
         _options = options ?? new WorkflowRunnerOptions();
 
-        if (_options.HeartbeatInterval <= TimeSpan.Zero || _options.HeartbeatInterval >= _options.LeaseDuration)
+        // At most half the lease, so one renewal that fails or comes late still leaves a second one
+        // before the lease expires.
+        if (_options.HeartbeatInterval <= TimeSpan.Zero || _options.HeartbeatInterval > _options.LeaseDuration / 2)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(options),
-                $"The heartbeat interval must be positive and shorter than the lease duration of {_options.LeaseDuration}, but it is {_options.HeartbeatInterval}.");
+                $"The heartbeat interval must be positive and at most half the lease duration of {_options.LeaseDuration}, but it is {_options.HeartbeatInterval}.");
         }
 
         Owner = _options.Owner ?? $"{Environment.MachineName}/{Guid.CreateVersion7(timeProvider.GetUtcNow()):N}";
