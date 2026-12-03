@@ -137,13 +137,15 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
 
-        var expiresAt = now + duration;
+        // In UTC, because raw SQL parameters skip the conversion of the model.
+        var utcNow = now.ToUniversalTime();
+        var expiresAt = utcNow + duration;
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         var claimed = await context.Database
             .SqlQuery<ClaimedRun>($"""
                 UPDATE agentledger.runs
                 SET lease_owner = {owner}, lease_expires_at = {expiresAt}, fencing_token = fencing_token + 1
-                WHERE run_id = {runId} AND (lease_owner IS NULL OR lease_expires_at <= {now})
+                WHERE run_id = {runId} AND (lease_owner IS NULL OR lease_expires_at <= {utcNow})
                 RETURNING run_id AS "RunId", fencing_token AS "FencingToken"
                 """)
             .ToListAsync(cancellationToken);
@@ -155,7 +157,9 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
 
-        var expiresAt = now + duration;
+        // In UTC, because raw SQL parameters skip the conversion of the model.
+        var utcNow = now.ToUniversalTime();
+        var expiresAt = utcNow + duration;
         var running = (short)RunStatus.Running;
         var waiting = (short)RunStatus.Waiting;
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
@@ -169,13 +173,13 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
                 WITH candidates AS (
                     SELECT run_id
                     FROM agentledger.runs
-                    WHERE (status = {running} OR (status = {waiting} AND wait_until <= {now}))
-                      AND (lease_owner IS NULL OR lease_expires_at <= {now})
+                    WHERE (status = {running} OR (status = {waiting} AND wait_until <= {utcNow}))
+                      AND (lease_owner IS NULL OR lease_expires_at <= {utcNow})
                     ORDER BY updated_at
                     LIMIT {maxCount}
                     FOR UPDATE SKIP LOCKED)
                 UPDATE agentledger.runs AS runs
-                SET lease_owner = {owner}, lease_expires_at = {expiresAt}, fencing_token = runs.fencing_token + 1, updated_at = {now}
+                SET lease_owner = {owner}, lease_expires_at = {expiresAt}, fencing_token = runs.fencing_token + 1, updated_at = {utcNow}
                 FROM candidates
                 WHERE runs.run_id = candidates.run_id
                 RETURNING runs.run_id AS "RunId", runs.fencing_token AS "FencingToken"

@@ -45,6 +45,32 @@ public sealed class PostgreSqlJournalStoreTests(PostgreSqlFixture fixture) : IAs
         (await sut.GetRunAsync(s_runId, TestToken)).ShouldBe(run);
     }
 
+    // Npgsql writes only UTC times to a timestamp with time zone; a clock with another offset must
+    // not fail the writes, and the times must come back as the same instants.
+    [Fact]
+    public async Task CreateRunAsync_GivenTimesWithAnOffset_ShouldStoreTheSameInstants()
+    {
+        // Arrange
+        var sut = await CreateStoreAsync();
+        var paris = TimeSpan.FromHours(1);
+        var run = CreateRun() with
+        {
+            Status = RunStatus.Waiting,
+            CreatedAt = s_now.ToOffset(paris),
+            UpdatedAt = s_now.ToOffset(paris),
+            WaitUntil = s_now.AddHours(1).ToOffset(paris)
+        };
+
+        // Act
+        await sut.CreateRunAsync(run, cancellationToken: TestToken);
+        var lease = await sut.TryClaimRunAsync(s_runId, "host-a", s_now.ToOffset(paris), s_leaseDuration, TestToken);
+        var stored = await sut.GetRunAsync(s_runId, TestToken);
+
+        // Assert
+        stored.ShouldBe(run);
+        lease.ShouldNotBeNull().ExpiresAt.ShouldBe(s_now + s_leaseDuration);
+    }
+
     #endregion
 
     #region AppendStepAsync
