@@ -11,17 +11,17 @@ How the tests are organised, named and run.
 ## Test projects
 | Project | What it covers |
 |---------|----------------|
-| `AgentLedger.Core.Tests` | Unit tests for the engine, the dependency rules between the projects (`ProjectDependenciesTests`) and the error code register (`ErrorCodesTests`). |
+| `AgentLedger.Core.Tests` | The dependency rules between the projects (`ProjectDependenciesTests`), the error code register (`ErrorCodesTests`), `AgentLedgerException` and `AddAgentLedger`. The unit tests of the engine join from #2. |
 | `AgentLedger.Core.IntegrationTests` | From #4: the PostgreSQL store and the background resumer against a real database in Testcontainers. |
 | `AgentLedger.CommonTests` | From #2: shared helpers such as the fake chat client, fake tools and builders. It contains no tests, so the scripts skip it. |
 
 The folders inside a test project mirror the folders of the project under test.
 
 ## Libraries
-- **xUnit v3** for the tests, on Microsoft.Testing.Platform; `global.json` enables it for `dotnet test`.
+- **xUnit v3** for the tests. The test projects are built on Microsoft.Testing.Platform, and the .NET 10 SDK runs such projects with `dotnet test` only when `global.json` names it as the test runner.
 - **Shouldly** for the assertions.
+- **`Microsoft.Extensions.TimeProvider.Testing`** (`FakeTimeProvider`) for anything that depends on time.
 - **NSubstitute** for substitutes, from #2.
-- **`Microsoft.Extensions.TimeProvider.Testing`** for anything that depends on time, from #4.
 - **Testcontainers** for PostgreSQL in the integration tests, from #4.
 
 ## Running the tests
@@ -31,8 +31,9 @@ The folders inside a test project mirror the folders of the project under test.
 ```
 
 - The scripts build the solution and start each test assembly through the dotnet host. That also works on machines whose security policy blocks new executables, where `dotnet test` cannot start the test executable.
+- The scripts fail when they find no test project, so a renamed folder cannot turn into a green run with zero tests.
 - `dotnet test --solution AgentLedger.slnx` runs the same tests where the test executables are allowed to start.
-- CI runs `run-tests.sh` in Debug, where warnings are errors, so a new warning fails the pipeline.
+- CI runs `run-tests.sh` on Linux and `run-tests.ps1` on Windows, each in Debug and Release. Debug treats compiler, analyzer and code style warnings as errors, so a new warning fails the pipeline.
 
 ## Conventions
 - Name a test `Method_GivenCondition_ShouldOutcome`, or `Method_ShouldOutcome` when there is no condition. `When...` and `After...` are fine in the middle segment.
