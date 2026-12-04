@@ -9,9 +9,10 @@ AgentLedger is durable execution for .NET AI agents. It journals every model cal
 - **Tool safety:** a tool is safe to retry, never retried, or checkable: after an interrupted call, the engine asks a checkable tool whether the call took effect instead of calling it again.
 - **Human approvals:** a run waits for a person's decision and holds no thread while it waits.
 - **Telemetry:** OpenTelemetry traces and metrics that follow the semantic conventions for generative AI.
-- **A portal:** a React app behind a Duende BFF, where people sign in, follow their own refunds and approve the large ones.
+- **A sample portal:** a React app behind a Duende BFF, where people sign in, follow their own refunds and approve the large ones.
 
 ## Table of contents
+- [What you get and what you write](#what-you-get-and-what-you-write)
 - [See it in two minutes](#see-it-in-two-minutes)
 - [What this demonstrates](#what-this-demonstrates)
 - [Architecture](#architecture)
@@ -19,6 +20,28 @@ AgentLedger is durable execution for .NET AI agents. It journals every model cal
 - [Documentation](#documentation)
 - [Roadmap](#roadmap)
 - [How this project is built](#how-this-project-is-built)
+
+## What you get and what you write
+AgentLedger is a library, not a platform: it runs inside a team's own .NET app and keeps its state in the team's own PostgreSQL database, or in memory for tests and local runs. There is no server to deploy and no workflow built in. The team writes its own workflows, as many as it needs; the refund agent in this repository is a sample that shows the library on one of them.
+
+Three words recur in this README:
+- **Journal:** the record, in the database, of every step a run has finished and what it returned.
+- **Replay:** a resumed run reads the results of its finished steps from the journal instead of calling the model or the tools again.
+- **Lease:** a claim on a run that runs out after a while, so only one instance of the app works on a run at a time, and another takes over when that instance dies.
+
+| | AgentLedger provides | The team writes or runs |
+|---|---|---|
+| **Workflows** | The interfaces of a workflow made of steps, model calls, tool calls and human approvals | Its own workflow classes, registered with `AddAgentLedgerWorkflow<TWorkflow>()` |
+| **Tools** | The interfaces of a tool, with retry rules and a key per call that lets an API such as payments recognise a repeated request | The tools that call its APIs, such as payments, email or a CRM |
+| **State** | The journal and its migrations, in the `agentledger` schema | The PostgreSQL database |
+| **Running** | A runner that replays and resumes runs, and a background service that picks up unfinished runs (`AddAgentLedgerResumer()`) | The ASP.NET Core app or worker service that hosts them, and the endpoints and screens that start runs and decide approvals |
+| **Telemetry** | Traces and metrics through `System.Diagnostics` | The OpenTelemetry setup that exports them |
+
+The repository contains:
+- **The library:** four packages. `AgentLedger.Common` holds the interfaces, `AgentLedger.Core` the engine, `AgentLedger.Hosting` the registration and the background service, and `AgentLedger.EntityFrameworkCore` the PostgreSQL store. [Getting started](#getting-started) shows a workflow and its registration.
+- **The samples:** they show what a team builds on the library. `AgentLedger.Samples.RefundAgent` is an AI agent that reads a refund request with a model, waits for an approval above 100 EUR and pays the refund; `AgentLedger.Samples.FakePayments` is a payment API that answers some charges too late on purpose, after recording them; `AgentLedger.Samples.Portal` is a web app where people sign in, follow their refunds and approve them, over the refund agent's API. They run on a developer's machine and are not a production deployment.
+
+Not included: a user interface for operators; a way to list or search runs in the library, so the refund agent keeps its own list of refunds ([docs/DESIGN.md](docs/DESIGN.md#19-a-portal-with-sign-in-over-the-refund-workflows) section 19); steps that run in parallel (postponed in [section 15](docs/DESIGN.md#15-runs-steps-and-the-journal)); and a store other than PostgreSQL and the one in memory.
 
 ## See it in two minutes
 You need Docker, PowerShell and an internet connection, because the demo signs in at Duende's public demo IdentityServer; the .NET SDK is not needed. The crash demo asks the refund agent sample for a refund of 60 EUR. The agent crashes right after the payment API charged it, before the journal recorded the call. Then the agent starts again and finishes the run without paying a second time.
