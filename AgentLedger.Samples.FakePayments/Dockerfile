@@ -14,7 +14,7 @@ COPY AgentLedger.Samples.FakePayments/ AgentLedger.Samples.FakePayments/
 RUN dotnet publish AgentLedger.Samples.FakePayments/AgentLedger.Samples.FakePayments.csproj --configuration Release --no-restore --output /app
 
 # Chiseled: no shell and no package manager, and a non-root user by default.
-FROM mcr.microsoft.com/dotnet/aspnet:10.0.15-noble-chiseled
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16-noble-chiseled
 WORKDIR /app
 COPY --from=build /app .
 EXPOSE 8080
