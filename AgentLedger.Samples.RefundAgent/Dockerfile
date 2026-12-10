@@ -2,7 +2,7 @@
 # references the library projects:
 #   docker build -f AgentLedger.Samples.RefundAgent/Dockerfile .
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.404 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405 AS build
 WORKDIR /src
 
 # The project files and the shared build settings first, so the restore layer is reused while only
