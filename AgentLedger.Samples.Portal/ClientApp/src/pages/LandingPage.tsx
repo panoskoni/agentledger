@@ -14,7 +14,8 @@ import { Link as RouterLink } from 'react-router';
 
 import { signIn } from '../api/bffClient';
 import type { RefundSummary } from '../api/types';
-import { useSession, useSummary } from '../hooks/queries';
+import { useSummary } from '../hooks/queries';
+import { useSession } from '../hooks/session';
 
 const points: { icon: ReactElement; title: string; text: string }[] = [
   {
@@ -47,7 +48,7 @@ const counts: { key: keyof Omit<RefundSummary, 'sampleSize'>; label: string }[] 
 /** The public page: what AgentLedger does, the latest counts and the way in. */
 export function LandingPage() {
   const session = useSession();
-  const signedIn = Boolean(session.data);
+  const signedIn = session.data?.signedIn ?? false;
 
   return (
     <Stack spacing={6}>

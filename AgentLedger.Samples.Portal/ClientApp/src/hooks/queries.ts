@@ -9,7 +9,6 @@ import {
   listApprovals,
   listRefunds,
 } from '../api/refunds';
-import { getSession } from '../api/session';
 import type { ApprovalDecision, RefundRun } from '../api/types';
 import { isActive } from '../utils/status';
 
@@ -17,7 +16,6 @@ import { isActive } from '../utils/status';
 export const pollIntervalMs = 2000;
 
 const queryKeys = {
-  session: ['session'] as const,
   caller: ['caller'] as const,
   summary: ['summary'] as const,
   refunds: ['refunds'] as const,
@@ -37,11 +35,6 @@ function refetchWhileActive(query: Query<RefundRun>): number | false {
 
   const run = query.state.data;
   return run && isActive(run.status) ? pollIntervalMs : false;
-}
-
-/** The BFF session; `null` when nobody is signed in. */
-export function useSession() {
-  return useQuery({ queryKey: queryKeys.session, queryFn: getSession, staleTime: 60_000 });
 }
 
 /** The caller as the refund agent sees it, read only once someone is signed in. */
