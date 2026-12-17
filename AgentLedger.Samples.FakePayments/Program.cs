@@ -6,6 +6,6 @@ var startup = new Startup(builder.Configuration);
 startup.ConfigureServices(builder.Services);
 
 var app = builder.Build();
-startup.Configure(app);
+await startup.ConfigureAsync(app);
 
-app.Run();
+await app.RunAsync();

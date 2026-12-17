@@ -50,7 +50,7 @@ internal class ChargesHandler : BaseHandler
     /// - The orders named in <c>FakePayments:OnTimeOrders</c> are always answered on time.
     /// </remarks>
     /// <response code="201">The charge was recorded.</response>
-    /// <response code="400">The idempotency key, the order or the amount is missing.</response>
+    /// <response code="400">The idempotency key or the order is missing, or the amount is not above 0.</response>
     private static async Task<IResult> CreateChargeAsync(
         [FromHeader(Name = IdempotencyKeyHeader)] string? idempotencyKey,
         [FromBody] CreateChargeRequest request,
@@ -59,12 +59,19 @@ internal class ChargesHandler : BaseHandler
         [FromServices] TimeProvider timeProvider,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(idempotencyKey) || string.IsNullOrWhiteSpace(request.OrderId) || request.Amount <= 0)
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
         {
-            return Results.ValidationProblem(new Dictionary<string, string[]>
-            {
-                [IdempotencyKeyHeader] = ["An idempotency key, an order and a positive amount are required."]
-            });
+            return Results.ValidationProblem(new Dictionary<string, string[]> { [IdempotencyKeyHeader] = ["The charge needs an idempotency key."] });
+        }
+
+        if (string.IsNullOrWhiteSpace(request.OrderId))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.OrderId)] = ["The charge needs an order."] });
+        }
+
+        if (request.Amount <= 0)
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Amount)] = ["The amount must be above 0."] });
         }
 
         var charge = ledger.Charge(request.OrderId, request.Amount, idempotencyKey);
@@ -74,7 +81,7 @@ internal class ChargesHandler : BaseHandler
             await Task.Delay(options.LateAnswerDelay, timeProvider, cancellationToken);
         }
 
-        return Results.Created($"/{RouteNames.Charges}/{charge.ChargeId}", charge);
+        return Results.Created($"{RouteNames.Charges}/{charge.ChargeId}", charge);
     }
 
     /// <summary>
