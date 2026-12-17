@@ -5,8 +5,9 @@ namespace AgentLedger.Core.Options;
 /// </summary>
 /// <remarks>
 /// - A host sets them with <c>services.Configure&lt;WorkflowRunnerOptions&gt;(...)</c>, from a
-///   configuration section or in code, and the values are checked when the host starts. Every host
-///   that shares a database needs the same lease duration.
+///   configuration section or in code, and the values are checked when the host starts.
+/// - Hosts that share a database may have different lease durations: the store keeps the end of each
+///   lease, so every host judges the runs of the others by it and not by its own duration.
 /// - The runner reads them once, when it is created, so a later change has no effect until the host
 ///   starts again.
 /// - The properties have a setter, because the source generator of the configuration binder skips

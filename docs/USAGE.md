@@ -201,7 +201,7 @@ services.Configure<ResumerOptions>(options => options.MaxConcurrentRuns = 8);
 | Option | Default | Rule |
 |--------|---------|------|
 | `WorkflowRunnerOptions.Owner` | the machine name and a new GUID | not blank; a name of its own for every process |
-| `WorkflowRunnerOptions.LeaseDuration` | 30 seconds | above zero and below one day; the same on every host that shares a database |
+| `WorkflowRunnerOptions.LeaseDuration` | 30 seconds | above zero and below one day; hosts that share a database may have different ones |
 | `WorkflowRunnerOptions.HeartbeatInterval` | 10 seconds | above zero and at most half of `LeaseDuration` |
 | `ResumerOptions.PollInterval` | 10 seconds | above zero and below one day |
 | `ResumerOptions.MaxRunsPerPoll` | 10 | at least 1 |
