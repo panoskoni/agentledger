@@ -337,12 +337,12 @@ $run = Invoke-RestMethod -Method Post http://localhost:8080/refunds -Headers $he
 Invoke-RestMethod http://localhost:8080/refunds/$($run.runId) -Headers $headers
 ```
 
-The fake payment API answers 30% of the charges after the agent gave up, so some refunds show the check of an unknown outcome in their trace: the agent looks the charge up instead of paying again. The charge of `order-1004` never gets an answer in time, and its lookups fail with 503 for 60 seconds (`FakePayments:UnansweredOrders` and `FakePayments:LookupOutage`), so its refund stops as `OutcomeUnknown` after about 10 seconds. The compose file sets this up; without it, the order is refunded like any other.
+The fake payment API answers 30% of the charges after the agent gave up, so some refunds show the check of an unknown outcome in their trace: the agent looks the charge up instead of paying again. The charge of `order-1004` never gets an answer in time, and its lookups fail with 503 for 60 seconds (`FakePayments:UnansweredOrders` and `FakePayments:LookupOutage`), so its refund stops as `OutcomeUnknown` up to about 20 seconds after the request: up to 10 until the resumer picks the run up, and about 10 for the charge and its checks. The compose file sets this up; without it, the order is refunded like any other.
 
 Approvers settle such a payment in the portal or with two calls, which need the token of an approver:
 
 - `GET /refunds/settlements` lists the refunds whose payment is unknown, newest first, with the idempotency key to look up at the payment provider. It leaves out the refunds of the caller, and reads the requests of every age until it found `limit` of them, 50 by default and at most.
-- `POST /refunds/{runId}/settlement` takes `{ "tookEffect": true, "chargeId": "..." }` for a payment that was made, or `{ "tookEffect": false, "reason": "..." }` for one that was not. The agent checks both at the payment API. It answers 400 for a charge of another refund and for a missing reason, 409 with the `chargeId` when a charge exists after all, and 502 when the payment API does not answer; the payment then stays unknown.
+- `POST /refunds/{runId}/settlement` takes `{ "tookEffect": true, "chargeId": "..." }` for a payment that was made, or `{ "tookEffect": false, "reason": "..." }` for one that was not. The agent checks both at the payment API. It answers 400 for a charge of another refund, for a missing reason and for a body without `tookEffect`, 409 with the `chargeId` when a charge exists after all, and 502 when the payment API does not answer; the payment then stays unknown.
 
 By default a scripted chat client reads the requests; to use a real model, set `Model__Provider=OpenAi`, `Model__Name` and `Model__ApiKey` on the `refund-agent` service, and `Model__Endpoint` for Ollama, LM Studio or any other OpenAI-compatible endpoint.
 
@@ -437,4 +437,4 @@ npm ci --prefix AgentLedger.Samples.Portal/ClientApp
 dotnet run --project AgentLedger.Samples.Portal --launch-profile http
 ```
 
-Without Bob's subject in `Refunds:Approvers` nobody can approve; start the refund agent with `--Refunds:Approvers:0 2` to make bob an approver. Only users can be approvers: the agent does not start when the list names a machine as `client:<client_id>`.
+Without Bob's subject in `Refunds:Approvers` nobody can approve; start the refund agent with `--Refunds:Approvers:0 2` to make bob an approver. Only users can be approvers: the agent does not start when the list names a machine, as `client:<client_id>` or as one of `Authentication:AllowedClients`.

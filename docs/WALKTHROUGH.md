@@ -37,7 +37,7 @@ Go back to **My refunds**, select **order-1003 · 450 EUR** and send it. This on
 
 ![Alice files the first two refunds](images/portal-alice.gif)
 
-Back in **My refunds**, send **order-1004 · 80 EUR** as well. It is below the threshold, so the agent pays it at once, but the payment API of the demo charges this order without an answer and fails the lookups of the charge for a minute. The agent gives up after about 10 seconds: it cannot tell whether the money moved, and a second payment could be one too many. The refund stops as **Outcome unknown** and waits for a person.
+Back in **My refunds**, send **order-1004 · 80 EUR** as well. It is below the threshold, so the agent pays it at once, but the payment API of the demo charges this order without an answer and fails the lookups of the charge for a minute. Up to about 20 seconds after the request the agent gives up: it cannot tell whether the money moved, and a second payment could be one too many. The refund stops as **Outcome unknown** and waits for a person.
 
 ![The refund of order-1004, stopped because nobody can tell whether it was paid](images/portal-8-outcome-unknown.jpg)
 
