@@ -276,6 +276,50 @@ public class WorkflowRunnerTests
         (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
     }
 
+    // Workflow code can create the exceptions of the library. One that says the run should go on
+    // later, such as a lost lease, must not keep the run running: it would come back on every resume,
+    // and the resumer would execute the run for ever.
+    [Theory]
+    [InlineData(ErrorCodes.LeaseLost)]
+    [InlineData(ErrorCodes.JournalWriteFailed)]
+    public async Task StartAsync_WhenTheWorkflowItselfThrowsALibraryException_ShouldFailTheRun(string errorCode)
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<int, int>("throwing", async (context, _, token) =>
+        {
+            await context.StepAsync("look-up-order", _ => Task.FromResult(1), token);
+            throw new AgentLedgerException(errorCode, "The workflow made this itself.");
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, 1, TestToken);
+
+        // Assert
+        var run = (await sut.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Failed);
+        run.Error.ShouldBe(new RecordedError(typeof(AgentLedgerException).FullName!, "The workflow made this itself."));
+        (await _journal.ClaimRunsAsync(RequestOf("a-resumer"), s_startTime.AddDays(1), maxCount: 10, TestToken)).ShouldBeEmpty();
+    }
+
+    // The exception of a waiting step only makes a run wait when a step waits. Thrown by the workflow
+    // itself there is no approval to decide, so the run would wait for ever.
+    [Fact]
+    public async Task StartAsync_WhenTheWorkflowItselfThrowsASuspension_ShouldFailTheRun()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<int, int>("suspending", (_, _, _) => throw new WorkflowSuspendedException("approve-refund", s_startTime.AddDays(1)));
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, 1, TestToken);
+
+        // Assert
+        (await sut.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Failed);
+    }
+
     // A run that ended must be free at once, so nobody waits for its lease to expire.
     [Fact]
     public async Task StartAsync_WhenTheRunEnds_ShouldReleaseItsLease()

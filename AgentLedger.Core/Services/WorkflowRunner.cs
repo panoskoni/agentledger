@@ -644,10 +644,22 @@ public class WorkflowRunner : IWorkflowRunner
         var context = new WorkflowContext(run.RunId, run.WorkflowName, recordedSteps, _journal, _timeProvider, _logger, _telemetry, fencingToken, keeper, cancellationToken);
         WorkflowRun finished;
         Exception? failure = null;
+        var workflowReturned = false;
+
+        // An AgentLedgerException of the library, or of the store behind it, says that the run cannot
+        // go on now: it passes through and the run stays running. The context remembers every one
+        // that a step raised, and after the workflow returned only the runner raises one. Any other
+        // one was made by the code of the workflow and fails the run like every exception of it;
+        // passed on, it would come back on every resume, and the run would never end.
+        bool IsRaisedByTheLibrary(Exception exception)
+        {
+            return exception is AgentLedgerException && (workflowReturned || ReferenceEquals(exception, context.Stop));
+        }
 
         try
         {
             var output = await workflow.RunAsync(context, input, cancellationToken);
+            workflowReturned = true;
             context.ThrowIfAnOutcomeIsUnknown();
             context.ThrowIfSuspended();
             context.ThrowIfStopped();
@@ -661,7 +673,7 @@ public class WorkflowRunner : IWorkflowRunner
 
             finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), WaitUntil = null, UpdatedAt = _timeProvider.GetUtcNow() };
         }
-        catch (Exception exception) when (exception is not AgentLedgerException && (cancellationToken.IsCancellationRequested || keeper.HasEnded()))
+        catch (Exception exception) when (!IsRaisedByTheLibrary(exception) && (cancellationToken.IsCancellationRequested || keeper.HasEnded()))
         {
             // The host is stopping, or the lease on the run ended. Nothing is marked failed
             // while it stops, because an error during a shutdown is often caused by the shutdown
@@ -675,7 +687,7 @@ public class WorkflowRunner : IWorkflowRunner
 
             throw new OperationCanceledException($"The host stopped, or its lease ended, while run {run.RunId} ran; the run resumes after its last recorded step.", exception, cancellationToken);
         }
-        catch (Exception exception) when (exception is not AgentLedgerException && context.UnknownOutcome is { } unknownOutcome)
+        catch (Exception exception) when (!IsRaisedByTheLibrary(exception) && context.UnknownOutcome is { } unknownOutcome)
         {
             // A call that is not safe to retry ended without an answer, and no check could settle
             // it. The run stops instead of calling the tool again; a person settles the outcome.
@@ -684,7 +696,7 @@ public class WorkflowRunner : IWorkflowRunner
             finished = run with { Status = RunStatus.OutcomeUnknown, Error = unknownOutcome.Error, UpdatedAt = _timeProvider.GetUtcNow() };
             failure = unknownOutcome;
         }
-        catch (Exception exception) when (exception is not AgentLedgerException && context.Suspension is { } suspension)
+        catch (Exception exception) when (!IsRaisedByTheLibrary(exception) && context.Suspension is { } suspension)
         {
             // A step waits for a person. The run is stored as waiting until the deadline and gives
             // up its lease, so it holds no host while the person decides. The context remembers
@@ -692,7 +704,7 @@ public class WorkflowRunner : IWorkflowRunner
             finished = run with { Status = RunStatus.Waiting, WaitUntil = suspension.WaitUntil, UpdatedAt = _timeProvider.GetUtcNow() };
             failure = suspension;
         }
-        catch (Exception exception) when (exception is not AgentLedgerException && context.Stop is { } stop)
+        catch (Exception exception) when (!IsRaisedByTheLibrary(exception) && context.Stop is { } stop)
         {
             // The workflow wrapped what cut it off, or threw something else because of it. That is
             // no failure of the workflow, so the run stays running, as it does when the exception
@@ -701,12 +713,12 @@ public class WorkflowRunner : IWorkflowRunner
             ExceptionDispatchInfo.Throw(stop);
             throw;
         }
-        catch (Exception exception) when (exception is not AgentLedgerException)
+        catch (Exception exception) when (!IsRaisedByTheLibrary(exception))
         {
             // Only the code of the workflow gets here: a step that failed or the workflow itself.
             // A failed workflow is a normal outcome, so it is recorded on the run and not thrown.
             // A journal mismatch, a conflict with another writer, a lost lease and a store that
-            // fails are AgentLedgerExceptions instead: they pass on and the run stays running, so
+            // fails are raised by the library instead: they pass on and the run stays running, so
             // it can be resumed once the cause is fixed.
             var error = exception is StepFailedException stepFailure ? stepFailure.Error : RecordedError.From(exception);
             finished = run with { Status = RunStatus.Failed, Error = error, UpdatedAt = _timeProvider.GetUtcNow() };
@@ -720,15 +732,17 @@ public class WorkflowRunner : IWorkflowRunner
         // CancellationToken.None, because the outcome must be stored even when the host is stopping.
         await JournalWriter.WriteAsync(() => _journal.UpdateRunAsync(finished, fencingToken, CancellationToken.None), $"the outcome of run {run.RunId}");
 
+        // By the stored status and not by the type of the failure alone, because workflow code can
+        // throw the exceptions of a waiting or an unknown step itself, which only fails its run.
         if (failure is null)
         {
             _logger.LogInformation("Run {RunId} of workflow {WorkflowName} completed.", run.RunId, run.WorkflowName);
         }
-        else if (failure is ToolOutcomeUnknownException outcomeUnknown)
+        else if (finished.Status is RunStatus.OutcomeUnknown && failure is ToolOutcomeUnknownException outcomeUnknown)
         {
             _logger.LogWarning(failure, "Run {RunId} of workflow {WorkflowName} stopped, because the outcome of step {StepName} is unknown; a person has to settle it.", run.RunId, run.WorkflowName, outcomeUnknown.StepName);
         }
-        else if (failure is WorkflowSuspendedException suspension)
+        else if (finished.Status is RunStatus.Waiting && failure is WorkflowSuspendedException suspension)
         {
             _logger.LogInformation("Run {RunId} of workflow {WorkflowName} waits for a decision on step {StepName} until {WaitUntil}.", run.RunId, run.WorkflowName, suspension.StepName, suspension.WaitUntil);
         }
