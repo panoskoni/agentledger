@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Runtime.ExceptionServices;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
@@ -16,8 +16,8 @@ namespace AgentLedger.Core.Services;
 /// every new step is appended once it finishes.
 /// </summary>
 /// <remarks>
-/// - The context holds the token of the run: once it is cancelled the host is stopping, and no new
-///   step starts.
+/// - The context holds the token of the run and the keeper of its lease: once the host is stopping
+///   or the lease ended, no new step starts.
 /// - A call to a tool that is not safe to retry is appended as a started step before the call, and
 ///   its outcome replaces that record afterwards, so a resumed run never makes such a call twice.
 /// </remarks>
@@ -30,6 +30,7 @@ internal sealed class WorkflowContext(
     ILogger logger,
     RunTelemetry telemetry,
     long fencingToken,
+    LeaseKeeper keeper,
     CancellationToken runCancellationToken) : IWorkflowContext
 {
     private const string ReservedPrefix = "agentledger:";
@@ -97,7 +98,7 @@ internal sealed class WorkflowContext(
     {
         ValidateStepName(name);
         ArgumentNullException.ThrowIfNull(tool);
-        ValidatePolicy(tool);
+        RememberingAStop(() => ValidatePolicy(tool));
 
         if (tool.Policy.Safety is not ToolSafety.SafeToRetry)
         {
@@ -118,7 +119,7 @@ internal sealed class WorkflowContext(
                 token => tool.InvokeAsync(input, CreateCall(slot.Name, ++attempt), token),
                 tool.Policy.Budget,
                 exception => exception is not ToolRejectedException,
-                jsonOptions: null,
+                format: null,
                 StepKind.ToolCall(tool),
                 cancellationToken);
         });
@@ -137,15 +138,18 @@ internal sealed class WorkflowContext(
         ArgumentNullException.ThrowIfNull(messages);
 
         var modelBudget = budget ?? RetryBudget.ModelCall;
-        RetryPipelines.Validate(modelBudget, $"The budget of model call '{name}'");
-        EnsureNoFunctionInvocation(chatClient, name);
+        RememberingAStop(() =>
+        {
+            RetryPipelines.Validate(modelBudget, $"The budget of model call '{name}'");
+            EnsureNoFunctionInvocation(chatClient, name);
+        });
 
         // Copied once, so every attempt sends the same messages, even when the caller changes its
         // list in the meantime.
         List<ChatMessage> requestMessages = [.. messages];
 
         return RunStepAsync(name, slot => slot.Recorded is { } recorded
-            ? Task.FromResult(Replay<ChatResponse>(recorded, AIJsonUtilities.DefaultOptions))
+            ? Task.FromResult(Replay<ChatResponse>(recorded, JournalFormat.ModelResponse))
             : ExecuteAsync(
                 slot,
                 async token =>
@@ -157,7 +161,7 @@ internal sealed class WorkflowContext(
                 },
                 modelBudget,
                 exception => exception is not AgentLedgerException && !IsPermanentHttpFailure(exception),
-                AIJsonUtilities.DefaultOptions,
+                JournalFormat.ModelResponse,
                 StepKind.Model,
                 cancellationToken));
     }
@@ -208,6 +212,25 @@ internal sealed class WorkflowContext(
         if (Suspension is { } suspension)
         {
             throw new WorkflowSuspendedException(suspension.StepName, suspension.WaitUntil);
+        }
+    }
+
+    /// <summary>
+    /// What cut this execution off, if anything: a host that stops, a lost lease, a journal that
+    /// does not match the code, a store that fails, or a tool or chat client that breaks the rules.
+    /// Once it happened the run stays running, whatever the workflow does with the exception.
+    /// </summary>
+    public Exception? Stop { get; private set; }
+
+    /// <summary>
+    /// Throws what cut this execution off, so a workflow that caught it and returned does not
+    /// complete its run with the value it fell back to.
+    /// </summary>
+    public void ThrowIfStopped()
+    {
+        if (Stop is { } stop)
+        {
+            ExceptionDispatchInfo.Throw(stop);
         }
     }
 
@@ -325,7 +348,7 @@ internal sealed class WorkflowContext(
     {
         return RunStepAsync(name, slot => slot.Recorded is { } recorded
             ? Task.FromResult(Replay<TResult>(recorded))
-            : ExecuteAsync(slot, action, budget: null, shouldRetry: null, jsonOptions: null, StepKind.Step, cancellationToken));
+            : ExecuteAsync(slot, action, budget: null, shouldRetry: null, format: null, StepKind.Step, cancellationToken));
     }
 
     // Steps run one at a time: the position of a step is its place in the order of calls, and two
@@ -343,6 +366,10 @@ internal sealed class WorkflowContext(
             // the call had failed or succeeded; nobody knows which.
             ThrowIfAnOutcomeIsUnknown();
             ThrowIfSuspended();
+
+            // Nor may it go on after it was cut off: the next step would take the place of one that
+            // never ran.
+            ThrowIfStopped();
 
             var stepName = NextStepName(name);
             var sequence = _nextSequence++;
@@ -362,6 +389,13 @@ internal sealed class WorkflowContext(
 
             return await run(new StepSlot(sequence, stepName, recorded));
         }
+        catch (Exception exception) when (exception is AgentLedgerException || (exception is OperationCanceledException && IsCutOff()))
+        {
+            // A step that failed throws StepFailedException, which the workflow may handle; these
+            // say nothing about the step, so the workflow cannot decide anything with them.
+            Stop ??= exception;
+            throw;
+        }
         finally
         {
             Volatile.Write(ref _stepInProgress, 0);
@@ -375,15 +409,22 @@ internal sealed class WorkflowContext(
         Func<CancellationToken, Task<TResult>> action,
         RetryBudget? budget,
         Func<Exception, bool>? shouldRetry,
-        JsonSerializerOptions? jsonOptions,
+        JournalFormat? format,
         StepKind kind,
         CancellationToken cancellationToken)
     {
-        // A host that is stopping starts no new step, also when the action would ignore its token.
-        // Recorded steps are still replayed, because a replay runs nothing.
-        runCancellationToken.ThrowIfCancellationRequested();
+        // Checked here, because the action could ignore its token. Recorded steps are still
+        // replayed, because a replay runs nothing.
+        ThrowIfCutOff();
 
-        return TrackStepAsync(slot, kind, () => ExecuteUntrackedAsync(slot, action, budget, shouldRetry, jsonOptions, cancellationToken));
+        // Only before a step that executes: a recorded result is replayed as its first attempt saw it.
+        // A value with a format of its own follows the contract of its package.
+        if (format is null)
+        {
+            JournalSerializer.EnsureEveryFieldIsWritten<TResult>($"Step '{slot.Name}' of run {RunId}");
+        }
+
+        return TrackStepAsync(slot, kind, () => ExecuteUntrackedAsync(slot, action, budget, shouldRetry, format, cancellationToken));
     }
 
     // Records a step that is executed as a span and in the metrics, with how it ended.
@@ -424,18 +465,18 @@ internal sealed class WorkflowContext(
         Func<CancellationToken, Task<TResult>> action,
         RetryBudget? budget,
         Func<Exception, bool>? shouldRetry,
-        JsonSerializerOptions? jsonOptions,
+        JournalFormat? format,
         CancellationToken cancellationToken)
     {
         // The action stops with the run as well as with the token of the step, so a workflow that
         // passes no token to a step can still be stopped.
         using var stepCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellationToken, cancellationToken);
         var startedAt = timeProvider.GetUtcNow();
-        TResult result;
         string resultJson;
 
         try
         {
+            TResult result;
             if (budget is null)
             {
                 result = await action(stepCancellation.Token);
@@ -446,19 +487,18 @@ internal sealed class WorkflowContext(
                 result = await pipeline.ExecuteAsync(async token => await WaitForCallAsync(action(token), token), stepCancellation.Token);
             }
 
-            // Inside the try, because a result that cannot be stored or read back fails the step the
-            // same way on every attempt. The step returns the result as the journal reads it back,
-            // so the workflow sees the same values and types on the first attempt as on a replay.
-            resultJson = JournalSerializer.Serialize(result, jsonOptions);
-            result = JournalSerializer.Deserialize<TResult>(resultJson, $"step '{slot.Name}' of run {RunId}", jsonOptions);
+            // Inside the try, because a result that cannot be stored fails the step the same way on
+            // every attempt.
+            resultJson = JournalSerializer.Serialize(result, format);
         }
-        catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsCutOff())
         {
             // The host is stopping, and an error during a shutdown is often caused by the shutdown
-            // itself: a closed socket, a disposed client. It says nothing about the step, so the
-            // step is not recorded and runs again on resume.
+            // itself: a closed socket, a disposed client. The same holds for a machine that was
+            // suspended past the end of its lease. It says nothing about the step, so the step is
+            // not recorded and runs again on resume.
             throw new OperationCanceledException(
-                $"The host stopped while step '{slot.Name}' of run {RunId} ran; the step runs again on resume.",
+                $"The host stopped, or its lease on the run ended, while step '{slot.Name}' of run {RunId} ran; the step runs again on resume.",
                 exception,
                 runCancellationToken);
         }
@@ -478,7 +518,11 @@ internal sealed class WorkflowContext(
         var completed = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Completed, ResultJson = resultJson, StartedAt = startedAt, CompletedAt = timeProvider.GetUtcNow() };
         await JournalWriter.WriteAsync(() => journal.AppendStepAsync(completed, fencingToken, CancellationToken.None), $"step '{slot.Name}' of run {RunId}");
 
-        return result;
+        // The step returns the result as the journal reads it back, so the workflow sees the same
+        // values and types on the first attempt as on a replay. Read after the record, because the
+        // work is done: a result that cannot be read back is a mistake in its type, so the run stays
+        // running with the result in the journal and goes on once the type is fixed.
+        return JournalSerializer.Deserialize<TResult>(resultJson, $"step '{slot.Name}' of run {RunId}", format);
     }
 
     // Calls a tool that is not safe to retry. The started record goes into the journal before the
@@ -500,7 +544,8 @@ internal sealed class WorkflowContext(
                 return Replay<TOutput>(recorded);
         }
 
-        runCancellationToken.ThrowIfCancellationRequested();
+        ThrowIfCutOff();
+        JournalSerializer.EnsureEveryFieldIsWritten<TOutput>($"Step '{slot.Name}' of run {RunId}");
 
         return await TrackStepAsync(slot, StepKind.ToolCall(tool), () => CallUnsafeToolOnceAsync(slot, tool, input, call, cancellationToken));
     }
@@ -511,6 +556,12 @@ internal sealed class WorkflowContext(
         var startedAt = timeProvider.GetUtcNow();
         var startedRecord = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Started, StartedAt = startedAt, OutputType = JournalSerializer.TypeName<TOutput>() };
         await JournalWriter.WriteAsync(() => journal.AppendStepAsync(startedRecord, fencingToken, CancellationToken.None), $"the start of step '{slot.Name}' of run {RunId}");
+
+        // The record passes the fencing token also when the lease is over and nobody claimed the run
+        // yet, so the clock is read once more after the write. Outside the try, because the call was
+        // certainly not made here and its outcome is not unknown to this host; the next host finds
+        // the started record and settles it as an interrupted call.
+        keeper.ThrowIfEnded();
 
         using var stepCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellationToken, cancellationToken);
         TOutput output;
@@ -529,12 +580,12 @@ internal sealed class WorkflowContext(
             await CompleteAsync<TOutput>(slot, StepStatus.Failed, resultJson: null, error, startedAt);
             throw new StepFailedException(slot.Name, error, exception);
         }
-        catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsCutOff())
         {
-            // The host stopped in the middle of the call. The started record stays, so the resume
-            // settles the outcome instead of calling the tool again.
+            // The host stopped, or its lease ended, in the middle of the call. The started record
+            // stays, so the resume settles the outcome instead of calling the tool again.
             throw new OperationCanceledException(
-                $"The host stopped while step '{slot.Name}' of run {RunId} called its tool; the resume settles the outcome without calling the tool again.",
+                $"The host stopped, or its lease on the run ended, while step '{slot.Name}' of run {RunId} called its tool; the resume settles the outcome without calling the tool again.",
                 exception,
                 runCancellationToken);
         }
@@ -563,7 +614,7 @@ internal sealed class WorkflowContext(
             return await StopWithUnknownOutcomeAsync<TOutput>(slot, callError, startedAt, callException);
         }
 
-        runCancellationToken.ThrowIfCancellationRequested();
+        ThrowIfCutOff();
 
         ToolCheck<TOutput>? check;
 
@@ -575,11 +626,11 @@ internal sealed class WorkflowContext(
             var pipeline = RetryPipelines.Create(tool.Policy.CheckBudget, timeProvider, _ => true, logger, $"the check of step '{slot.Name}' of run {RunId}");
             check = await pipeline.ExecuteAsync(async token => await WaitForCallAsync(checkableTool.CheckAsync(input, call, token), token), runCancellationToken);
         }
-        catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsCutOff())
         {
             // The started record stays, so the resume checks again.
             throw new OperationCanceledException(
-                $"The host stopped while step '{slot.Name}' of run {RunId} was checked; the resume checks again.",
+                $"The host stopped, or its lease on the run ended, while step '{slot.Name}' of run {RunId} was checked; the resume checks again.",
                 exception,
                 runCancellationToken);
         }
@@ -615,14 +666,9 @@ internal sealed class WorkflowContext(
     private async Task<TOutput> CompleteWithOutputAsync<TOutput>(StepSlot slot, TOutput output, DateTimeOffset startedAt)
     {
         string outputJson;
-        TOutput recordedOutput;
         try
         {
             outputJson = JournalSerializer.Serialize(output);
-
-            // The output as the journal reads it back, so the workflow sees the same values and
-            // types on the first attempt as on a replay.
-            recordedOutput = JournalSerializer.Deserialize<TOutput>(outputJson, $"the output of step '{slot.Name}' of run {RunId}");
         }
         catch (Exception exception)
         {
@@ -635,7 +681,10 @@ internal sealed class WorkflowContext(
 
         await CompleteAsync<TOutput>(slot, StepStatus.Completed, outputJson, error: null, startedAt);
 
-        return recordedOutput;
+        // The output as the journal reads it back, as for every step. One that cannot be read back is
+        // no unknown outcome: the call took effect and the journal says what it did. The run stays
+        // running, never calls the tool again, and goes on once the output type can read the record.
+        return JournalSerializer.Deserialize<TOutput>(outputJson, $"the output of step '{slot.Name}' of run {RunId}");
     }
 
     // CancellationToken.None, because the outcome of a call must be recorded even when the host is
@@ -660,13 +709,13 @@ internal sealed class WorkflowContext(
         return JournalWriter.WriteAsync(() => journal.CompleteStepAsync(step, fencingToken, CancellationToken.None), $"the outcome of step '{slot.Name}' of run {RunId}");
     }
 
-    private TResult Replay<TResult>(StepRecord recorded, JsonSerializerOptions? jsonOptions = null)
+    private TResult Replay<TResult>(StepRecord recorded, JournalFormat? format = null)
     {
         var error = recorded.Error ?? new RecordedError("Unknown", "The step has no recorded error.");
 
         return recorded.Status switch
         {
-            StepStatus.Completed => JournalSerializer.Deserialize<TResult>(recorded.ResultJson, $"step '{recorded.Name}' of run {RunId}", jsonOptions),
+            StepStatus.Completed => JournalSerializer.Deserialize<TResult>(recorded.ResultJson, $"step '{recorded.Name}' of run {RunId}", format),
             StepStatus.Failed => throw new StepFailedException(recorded.Name, error),
             StepStatus.OutcomeUnknown => throw RememberUnknownOutcome(new ToolOutcomeUnknownException(recorded.Name, error)),
             _ => throw new AgentLedgerException(
@@ -679,7 +728,7 @@ internal sealed class WorkflowContext(
     // person decides; the deadline is recorded now, so it does not move on a resume.
     private async Task<ApprovalDecision> StartWaitingAsync(StepSlot slot, string request, TimeSpan expiresAfter)
     {
-        runCancellationToken.ThrowIfCancellationRequested();
+        ThrowIfCutOff();
 
         var now = timeProvider.GetUtcNow();
         var waiting = new StepRecord
@@ -695,6 +744,35 @@ internal sealed class WorkflowContext(
         await JournalWriter.WriteAsync(() => journal.AppendStepAsync(waiting, fencingToken, CancellationToken.None), $"the approval '{slot.Name}' of run {RunId}");
 
         throw Suspend(slot.Name, now + expiresAfter);
+    }
+
+    // Whether this host may no longer work on the run: it is stopping, or its lease ended. The lease
+    // is judged by the clock as well, because after a pause of the process an error can arrive before
+    // the token is cancelled.
+    private bool IsCutOff()
+    {
+        return runCancellationToken.IsCancellationRequested || keeper.HasEnded();
+    }
+
+    private void ThrowIfCutOff()
+    {
+        runCancellationToken.ThrowIfCancellationRequested();
+        keeper.ThrowIfEnded();
+    }
+
+    // Runs a check that comes before the step takes a position. A mistake it finds in a tool or a
+    // chat client needs new code, so the run stays running even when the workflow catches it.
+    private void RememberingAStop(Action check)
+    {
+        try
+        {
+            check();
+        }
+        catch (AgentLedgerException exception)
+        {
+            Stop ??= exception;
+            throw;
+        }
     }
 
     private WorkflowSuspendedException Suspend(string stepName, DateTimeOffset waitUntil)

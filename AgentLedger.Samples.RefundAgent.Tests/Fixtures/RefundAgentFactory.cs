@@ -1,6 +1,8 @@
 using System.Net.Http.Headers;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Models;
+using AgentLedger.CommonTests.Fakes;
+using AgentLedger.Core.Stores;
 using AgentLedger.Samples.RefundAgent.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
@@ -23,9 +25,19 @@ internal sealed class RefundAgentFactory : WebApplicationFactory<Program>
 {
     private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
 
+    public RefundAgentFactory()
+    {
+        Journal = new FaultyJournalStore(new InMemoryJournalStore(TimeProvider));
+    }
+
     public FakeTimeProvider TimeProvider { get; } = new(s_startTime);
 
     public StubPaymentsHandler Payments { get; } = new();
+
+    /// <summary>
+    /// The journal in memory, which a test can let fail the way a database does.
+    /// </summary>
+    public FaultyJournalStore Journal { get; }
 
     /// <summary>
     /// Creates a client that sends an access token of the caller, or no token at all.
@@ -86,6 +98,7 @@ internal sealed class RefundAgentFactory : WebApplicationFactory<Program>
             });
 
             services.AddSingleton<TimeProvider>(TimeProvider);
+            services.AddSingleton<IJournalStore>(Journal);
             services.AddHttpClient<PaymentsClient>().ConfigurePrimaryHttpMessageHandler(() => Payments);
 
             // The resumer is internal to the library, so it is found by name. The tests execute

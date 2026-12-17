@@ -16,18 +16,43 @@ namespace AgentLedger.EntityFrameworkCore.Stores;
 ///   singleton that holds no connection between calls.
 /// - A write locks the row of its run first (<c>FOR UPDATE</c>), so the checks of the fencing token
 ///   and of the position and the write are one atomic operation per run.
+/// - A new run is one <c>INSERT ... ON CONFLICT DO NOTHING</c>, so an id that exists already is an
+///   answer instead of an error, also when two hosts create the run at the same moment.
 /// - A claim is one <c>UPDATE ... RETURNING</c>, and the claim of a resumer skips the rows another
 ///   transaction is claiming (<c>FOR UPDATE SKIP LOCKED</c>), so two hosts never get the same run.
+/// - The clock of the database judges the leases, so the clocks of the hosts do not matter for them.
+///   It is read with <c>clock_timestamp()</c>: <c>now()</c> is the time at which the transaction
+///   began, which can lie before a wait for a lock.
 /// </remarks>
 public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContext> contextFactory) : IJournalStore
 {
-    public async Task CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
+    public async Task<RunCreation> CreateRunAsync(WorkflowRun run, LeaseRequest? lease = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
+        ValidateRequest(lease);
 
+        // Raw SQL, because EF Core has no insert that skips an existing row: it would fail on the
+        // primary key and log two errors for a normal outcome. A column added to the table has to be
+        // added here too. The times are in UTC, because raw SQL parameters skip the conversion of
+        // the model.
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        context.Runs.Add(ToEntity(run, lease));
-        await context.SaveChangesAsync(cancellationToken);
+        var created = await context.Database
+            .SqlQuery<GrantedLease>($"""
+                INSERT INTO agentledger.runs (
+                    run_id, workflow_name, input_json, status, output_json, error_type, error_message,
+                    created_at, updated_at, wait_until, trace_parent, lease_owner, lease_expires_at, fencing_token)
+                VALUES (
+                    {run.RunId}, {run.WorkflowName}, {run.InputJson}, {(short)run.Status}, {run.OutputJson}, {run.Error?.Type}, {run.Error?.Message},
+                    {run.CreatedAt.ToUniversalTime()}, {run.UpdatedAt.ToUniversalTime()}, {run.WaitUntil?.ToUniversalTime()}, {run.TraceParent},
+                    {lease?.Owner}, clock_timestamp() + {lease?.Duration}::interval, {(lease is null ? 0L : 1L)})
+                ON CONFLICT (run_id) DO NOTHING
+                RETURNING run_id AS "RunId", fencing_token AS "FencingToken", lease_expires_at AS "ExpiresAt"
+                """)
+            .ToListAsync(cancellationToken);
+
+        return created.Count == 0
+            ? new RunCreation.AlreadyExists()
+            : new RunCreation.Created(lease is null ? null : ToLease(created[0], lease.Owner));
     }
 
     public async Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)
@@ -133,33 +158,33 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
         await transaction.CommitAsync(cancellationToken);
     }
 
-    public async Task<RunLease?> TryClaimRunAsync(Guid runId, string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken = default)
+    public async Task<RunLease?> TryClaimRunAsync(Guid runId, LeaseRequest request, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentNullException.ThrowIfNull(request);
+        ValidateRequest(request);
 
-        // In UTC, because raw SQL parameters skip the conversion of the model.
-        var utcNow = now.ToUniversalTime();
-        var expiresAt = utcNow + duration;
+        // A claim that waits for a lock on the row can only get a shorter lease from it, never a longer
+        // one, and a lease that expired before the wait is renewed by nobody during it.
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         var claimed = await context.Database
-            .SqlQuery<ClaimedRun>($"""
+            .SqlQuery<GrantedLease>($"""
                 UPDATE agentledger.runs
-                SET lease_owner = {owner}, lease_expires_at = {expiresAt}, fencing_token = fencing_token + 1
-                WHERE run_id = {runId} AND (lease_owner IS NULL OR lease_expires_at <= {utcNow})
-                RETURNING run_id AS "RunId", fencing_token AS "FencingToken"
+                SET lease_owner = {request.Owner}, lease_expires_at = clock_timestamp() + {request.Duration}::interval, fencing_token = fencing_token + 1
+                WHERE run_id = {runId} AND (lease_owner IS NULL OR lease_expires_at <= clock_timestamp())
+                RETURNING run_id AS "RunId", fencing_token AS "FencingToken", lease_expires_at AS "ExpiresAt"
                 """)
             .ToListAsync(cancellationToken);
 
-        return claimed.Count == 0 ? null : ToLease(claimed[0], owner, expiresAt);
+        return claimed.Count == 0 ? null : ToLease(claimed[0], request.Owner);
     }
 
-    public async Task<IReadOnlyList<RunLease>> ClaimRunsAsync(string owner, DateTimeOffset now, TimeSpan duration, int maxCount, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<RunLease>> ClaimRunsAsync(LeaseRequest request, DateTimeOffset now, int maxCount, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentNullException.ThrowIfNull(request);
+        ValidateRequest(request);
 
         // In UTC, because raw SQL parameters skip the conversion of the model.
         var utcNow = now.ToUniversalTime();
-        var expiresAt = utcNow + duration;
         var running = (short)RunStatus.Running;
         var waiting = (short)RunStatus.Waiting;
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
@@ -169,37 +194,52 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
         // for the other. The claim sets updated_at, so a run that fails on every resume goes to the
         // back of the queue instead of taking every claim.
         var claimed = await context.Database
-            .SqlQuery<ClaimedRun>($"""
+            .SqlQuery<GrantedLease>($"""
                 WITH candidates AS (
                     SELECT run_id
                     FROM agentledger.runs
                     WHERE (status = {running} OR (status = {waiting} AND wait_until <= {utcNow}))
-                      AND (lease_owner IS NULL OR lease_expires_at <= {utcNow})
+                      AND (lease_owner IS NULL OR lease_expires_at <= clock_timestamp())
                     ORDER BY updated_at
                     LIMIT {maxCount}
                     FOR UPDATE SKIP LOCKED)
                 UPDATE agentledger.runs AS runs
-                SET lease_owner = {owner}, lease_expires_at = {expiresAt}, fencing_token = runs.fencing_token + 1, updated_at = {utcNow}
+                SET lease_owner = {request.Owner}, lease_expires_at = clock_timestamp() + {request.Duration}::interval, fencing_token = runs.fencing_token + 1, updated_at = {utcNow}
                 FROM candidates
                 WHERE runs.run_id = candidates.run_id
-                RETURNING runs.run_id AS "RunId", runs.fencing_token AS "FencingToken"
+                RETURNING runs.run_id AS "RunId", runs.fencing_token AS "FencingToken", runs.lease_expires_at AS "ExpiresAt"
                 """)
             .ToListAsync(cancellationToken);
 
-        return [.. claimed.Select(run => ToLease(run, owner, expiresAt))];
+        return [.. claimed.Select(run => ToLease(run, request.Owner))];
     }
 
-    public async Task<RunLease?> RenewLeaseAsync(RunLease lease, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken = default)
+    public async Task<RunLease?> RenewLeaseAsync(RunLease lease, TimeSpan duration, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero);
 
-        var expiresAt = now + duration;
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        var renewed = await context.Runs
-            .Where(run => run.RunId == lease.RunId && run.FencingToken == lease.FencingToken && run.LeaseOwner == lease.Owner)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(run => run.LeaseExpiresAt, expiresAt), cancellationToken);
 
-        return renewed == 0 ? null : lease with { ExpiresAt = expiresAt };
+        // The row is locked first and the clock read after it. A write to the journal of the run
+        // holds the same lock, so a plain UPDATE would compare the expiry with the time before its
+        // wait and bring a lease back to life that expired during it.
+        var renewed = await context.Database
+            .SqlQuery<GrantedLease>($"""
+                WITH held AS MATERIALIZED (
+                    SELECT run_id, lease_expires_at
+                    FROM agentledger.runs
+                    WHERE run_id = {lease.RunId} AND fencing_token = {lease.FencingToken} AND lease_owner = {lease.Owner}
+                    FOR UPDATE)
+                UPDATE agentledger.runs AS runs
+                SET lease_expires_at = clock_timestamp() + {duration}::interval
+                FROM held
+                WHERE runs.run_id = held.run_id AND held.lease_expires_at > clock_timestamp()
+                RETURNING runs.run_id AS "RunId", runs.fencing_token AS "FencingToken", runs.lease_expires_at AS "ExpiresAt"
+                """)
+            .ToListAsync(cancellationToken);
+
+        return renewed.Count == 0 ? null : ToLease(renewed[0], lease.Owner);
     }
 
     public async Task ReleaseLeaseAsync(RunLease lease, CancellationToken cancellationToken = default)
@@ -247,30 +287,18 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
             $"Run {runId} is no longer held under fencing token {fencingToken}; another host took over its lease.");
     }
 
-    private static RunLease ToLease(ClaimedRun claimed, string owner, DateTimeOffset expiresAt)
+    private static void ValidateRequest(LeaseRequest? request)
     {
-        return new RunLease { RunId = claimed.RunId, Owner = owner, FencingToken = claimed.FencingToken, ExpiresAt = expiresAt };
+        if (request is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(request.Owner);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(request.Duration, TimeSpan.Zero);
+        }
     }
 
-    private static RunEntity ToEntity(WorkflowRun run, RunLease? lease)
+    private static RunLease ToLease(GrantedLease granted, string owner)
     {
-        return new RunEntity
-        {
-            RunId = run.RunId,
-            WorkflowName = run.WorkflowName,
-            InputJson = run.InputJson,
-            Status = run.Status,
-            OutputJson = run.OutputJson,
-            ErrorType = run.Error?.Type,
-            ErrorMessage = run.Error?.Message,
-            CreatedAt = run.CreatedAt,
-            UpdatedAt = run.UpdatedAt,
-            WaitUntil = run.WaitUntil,
-            TraceParent = run.TraceParent,
-            LeaseOwner = lease?.Owner,
-            LeaseExpiresAt = lease?.ExpiresAt,
-            FencingToken = lease?.FencingToken ?? 0
-        };
+        return new RunLease { RunId = granted.RunId, Owner = owner, FencingToken = granted.FencingToken, ExpiresAt = granted.ExpiresAt!.Value };
     }
 
     private static WorkflowRun ToRun(RunEntity entity)
@@ -332,6 +360,7 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
         return type is null ? null : new RecordedError(type, message ?? string.Empty);
     }
 
-    // The columns an UPDATE ... RETURNING of a claim gives back.
-    private sealed record ClaimedRun(Guid RunId, long FencingToken);
+    // The columns that a new run, a claim and a renewal give back. Only a run that was created without
+    // a lease has no expiry.
+    private sealed record GrantedLease(Guid RunId, long FencingToken, DateTimeOffset? ExpiresAt);
 }

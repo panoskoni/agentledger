@@ -30,7 +30,9 @@ public sealed record StepRecord
     public required StepStatus Status { get; init; }
 
     /// <summary>
-    /// The step result as JSON, once the step completed; <c>null</c> for a step without a result.
+    /// The step result as JSON, once the step completed; <c>null</c> in every other state. A
+    /// step without a result completes with the JSON text <c>null</c>, so a completed step always has a
+    /// value.
     /// </summary>
     public string? ResultJson { get; init; }
 

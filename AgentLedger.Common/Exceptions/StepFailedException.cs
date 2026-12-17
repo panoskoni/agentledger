@@ -12,12 +12,20 @@ namespace AgentLedger.Common.Exceptions;
 /// - A workflow that does not catch it fails, and the run stores <see cref="Error"/>.
 /// - <see cref="Exception.InnerException"/> is the original exception on the first attempt and
 ///   <c>null</c> on a replay.
+/// - The constructor is public, so a test can run a workflow on a context of its own that fails a
+///   step.
 /// </remarks>
 public sealed class StepFailedException : Exception
 {
-    internal StepFailedException(string stepName, RecordedError error, Exception? innerException = null)
-        : base($"Step '{stepName}' failed with {error.Type}: {error.Message}", innerException)
+    /// <param name="stepName">The name of the step as the journal records it.</param>
+    /// <param name="error">The error as the journal records it.</param>
+    /// <param name="innerException">The original exception, on the first attempt.</param>
+    public StepFailedException(string stepName, RecordedError error, Exception? innerException = null)
+        : base($"Step '{stepName}' failed with {error?.Type}: {error?.Message}", innerException)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+        ArgumentNullException.ThrowIfNull(error);
+
         StepName = stepName;
         Error = error;
     }

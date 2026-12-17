@@ -5,7 +5,11 @@ How to install AgentLedger, write workflows and tools, and run the refund agent 
 ## Table of contents
 - [Installation](#installation)
 - [Runs and resumes](#runs-and-resumes)
+- [The id of a run](#the-id-of-a-run)
+- [Types that survive JSON](#types-that-survive-json)
+- [Changing a type while runs are unfinished](#changing-a-type-while-runs-are-unfinished)
 - [The PostgreSQL store and the resumer](#the-postgresql-store-and-the-resumer)
+- [Options](#options)
 - [Approvals](#approvals)
 - [Tools and their safety](#tools-and-their-safety)
 - [Model calls](#model-calls)
@@ -58,6 +62,8 @@ dotnet add package AgentLedger.EntityFrameworkCore --version 0.1.0
 
 `AgentLedger.EntityFrameworkCore` brings EF Core 11 with `Npgsql.EntityFrameworkCore.PostgreSQL` 11.0.0. A host that still uses EF Core 10 moves to EF Core 11 with it.
 
+Give all AgentLedger packages of a host the same version. Packages of 0.1.0 must not be mixed with later ones: NuGet restores the mix without an error, and the host fails at run time with a `TypeLoadException` or a `MethodAccessException`. A store of your own that was built for 0.1.0 needs the changed `IJournalStore` as well.
+
 ## Runs and resumes
 A workflow is a class whose side effects run in named steps:
 
@@ -104,8 +110,64 @@ public class OrderConfirmationHandler(IWorkflowRunner runner, OrderConfirmationW
 - `StartAsync` runs the workflow inline and returns the id once the run completes, fails or its host stops. It refuses a workflow that is not registered, because its run could never be resumed.
 - A step that throws fails with `StepFailedException`, on the first attempt and on every replay. A workflow may catch it and go on; one that does not fails with the error of the step.
 - A store that fails to write and a host that stops leave the run running, so it can be resumed; only the code of the workflow fails a run.
-- A run is executed by one caller at a time. The caller holds a lease on the run and renews it while it executes; another caller or host is refused until the lease ends, and a host that lost its lease can no longer write to the journal of the run.
+- A run is executed by one caller at a time. The caller holds a lease on the run and renews it while it executes; another caller or host is refused until the lease ends. A host that cannot renew its lease, for example because the database does not answer, stops the work when the lease ends: `StartAsync` or `ResumeAsync` throws `AgentLedgerException` with `AGLS0301-01`, and the run stays running for the next host.
+- A workflow stops by its token, so pass it on. A plain step that ignores its token runs to its end even after the lease ended, while another host may start the step again; a tool call and a model call are let go.
+- A workflow cannot swallow a stop. When the host stops, the lease ends, the store fails or the journal does not match the code, the run stays running even when the workflow catches the exception and returns a value. A `catch` around a step should name `StepFailedException`, the only exception that says something about the step.
+- An `AgentLedgerException` that the workflow throws itself fails the run like any other exception; only the ones that the library raised leave it running.
+- A workflow that returns while its host is stopping is completed by the next resume, which replays its steps and runs none of them again.
 - The in-memory store keeps runs only while the process lives; the PostgreSQL store keeps them in a database that several hosts can share.
+
+## The id of a run
+A caller that loses the answer of `EnqueueAsync` or `StartAsync` cannot know whether the run exists. It chooses the id itself, keeps it, and sends the same request again:
+
+```csharp
+var runId = Guid.CreateVersion7();
+await confirmations.SaveAsync(orderId, runId, cancellationToken);
+await runner.EnqueueAsync(workflow, orderId, runId, cancellationToken);
+```
+
+- The same id with the same workflow and input is the same request: it returns the first run, also when two hosts get it at the same moment. Another workflow or another input is refused with `AGLC0305-01`, and the first run stays as it is.
+- The inputs are compared as JSON. An input type that gained a property since the first call makes them differ, so a request that is repeated across such a deployment is refused.
+- `StartAsync` goes on with a run that nobody executes, such as the run of a host that crashed. A run that another caller or host executes is left to it and the call returns at once, so read the state with `GetRunAsync` instead of assuming that the run ended.
+- A run that failed is not executed again under its id. A new attempt is new work and needs a new id.
+- A start can return a run that is still `Running` and that nobody executes any more, for example when the first of two callers failed. The resumer goes on with it; without one, call `StartAsync` or `ResumeAsync` again.
+- Never use an id again for other work, not even in another database: the idempotency keys of the tool calls start with it, and a payment provider that still knows a key answers with the old payment.
+- Do not take the id from an untrusted client without checking who owns it, because `AGLC0305-01` tells that a run exists.
+
+A caller that has only a string, such as the id of a message, derives the id from it. The result is the same on every delivery of the message:
+
+```csharp
+var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{workflow.Name}\n{messageId}")).AsSpan(0, 16);
+hash[6] = (byte)((hash[6] & 0x0F) | 0x80); // Version 8: an id with a layout of its own.
+hash[8] = (byte)((hash[8] & 0x3F) | 0x80); // The variant of the standard.
+var runId = new Guid(hash, bigEndian: true);
+```
+
+## Types that survive JSON
+The input of a run, every step result and every tool output are stored as JSON with System.Text.Json and read back, so their types need public properties with a public setter, `init` or a constructor parameter. Records do this by themselves. A loss that can be told in advance fails with `AGLC0202-01` before anything happens:
+
+- **An input and a settled output** are read back and compared. One that loses a value is refused before anything is stored, and the message names the place, such as `$.OrderId`. Typical causes are a value tuple, a public field, an internal property, a property with a private setter, a collection without a setter, a list or dictionary type with properties of its own, and a derived type behind a declared type without `[JsonDerivedType]`. Computed properties of such a derived type count too, because its type is gone after the read. What a type keeps to itself is not seen: a private field that no property shows, or the text of a `StringBuilder`.
+- **A step and a tool** whose result type has a public field do not run; the run stays running until the type is fixed. A value tuple is such a type: return a record, not `(string OrderId, decimal Amount)`.
+- **The other losses in a step result are not noticed,** because the value exists only after the work. A property with a private setter is empty on the first attempt as on every later one, so a test that reads the result shows it.
+- `[JsonInclude]` on a field or on a property with a private setter stores and reads it, and `[JsonIgnore]` says that the member does not matter. Computed properties need neither.
+
+## Changing a type while runs are unfinished
+The input of a run, every step result and every tool output are stored as JSON and read back as the type the code has now. A recorded value that does not match its type fails with `AGLC0202-01` instead of resuming with default values: a recorded member that the type does not know, a missing constructor parameter without a default, or a value of another type. The run stays running with the value in its journal, and the resumer tries it again at every look, so it goes on by itself once a host runs code that can read it.
+
+A resume never reads the values of a run that ended, so only unfinished runs matter. These changes keep them readable:
+
+| Change of the type | What keeps the recorded values readable |
+|---|---|
+| A property or a parameter gets another name | keep the recorded name with `[JsonPropertyName("Amount")]`, or `[property: JsonPropertyName("Amount")]` on a parameter |
+| A parameter is added | give it a default value, such as `string Currency = "EUR"` |
+| A property is removed, also a computed one | `[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Skip)]` on the type until the unfinished runs ended, or a `[JsonExtensionData]` property |
+| The type belongs to another package that may change it | return a record of your own from the step |
+| Anything else, such as a type that is no longer polymorphic | let the unfinished runs end first, or deploy the old type again |
+
+- **During a rolling deployment,** a step that the new code recorded with a new member is refused on a host that still runs the old code; its run goes on when a new host claims it.
+- **A type that JSON cannot read back,** such as an interface, a type that refuses its own values or a parameter with a plain `[JsonIgnore]`, fails with the same code on the first attempt. The step is recorded and does not run again, so a payment is not repeated; fix the type and the run goes on. `StartAsync` and `EnqueueAsync` refuse such an input before they store anything. [Types that survive JSON](#types-that-survive-json) has the types that lose values without an error.
+- **Not every change is noticed.** A new property that is neither `required` nor a constructor parameter reads as its default, and so does one that is now `[JsonIgnore]` or lost its public setter. A recorded `null` stays `null`, and an enum keeps its number whatever it means now. Mark a new property as `required` when a default would be wrong.
+- The responses of models and the approval decisions skip members that a later version of their package added, so a package can be upgraded and rolled back while runs are unfinished.
 
 ## The PostgreSQL store and the resumer
 The PostgreSQL store replaces the in-memory one, and the resumer executes enqueued runs, runs whose host stopped and runs that were decided or settled:
@@ -122,7 +184,42 @@ await app.Services.MigrateAgentLedgerDatabaseAsync();
 
 - The tables live in the `agentledger` schema. `MigrateAgentLedgerDatabaseAsync` applies the migrations of the package; a deployment that migrates on its own can run `dotnet ef migrations script` against the `AgentLedger.EntityFrameworkCore` project instead.
 - `EnqueueAsync` stores a run and returns its id at once; a resumer on any host executes it. `StartAsync` still executes the run inline.
-- The resumer looks for work every 10 seconds and executes at most 4 runs at once by default; `ResumerOptions` changes both. A host that crashed keeps its lease for at most 30 seconds; the next look of another host's resumer with a free slot then takes its runs over, so within about 40 seconds by default.
+- A host with its own `NpgsqlDataSource` registers it and calls `AddAgentLedgerPostgreSql()` without a connection string. `services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString))` needs no further package; `AddNpgsqlDataSource` comes with the package `Npgsql.DependencyInjection`. The data source must reach the primary server, because claims and steps are written.
+- The resumer looks for work every 10 seconds and executes at most 4 runs at once by default; [`ResumerOptions`](#options) changes both. A host that crashed keeps its lease for at most 30 seconds; the next look of another host's resumer with a free slot then takes its runs over, so within about 40 seconds by default.
+- The store judges the leases by a clock of its own: the clock of the database, so the clocks of the hosts do not have to agree for them. The deadline of an approval is judged by the clock of the host, so keep the hosts in sync for it.
+- `new InMemoryJournalStore()` judges its leases by the system clock. A test that moves a fake clock to let a lease expire passes the same clock to the store, `new InMemoryJournalStore(timeProvider)`; `AddAgentLedger()` does that with the registered `TimeProvider`.
+- A store of your own implements `IJournalStore`: it sets and judges every lease by one clock that all hosts share, refuses to renew a lease that expired, and answers the creation of a run that exists with `RunCreation.AlreadyExists`. It throws `AgentLedgerException` with the codes that the contract names; its constructor accepts the codes in `ErrorCodes`. The comments on the interface hold the full contract.
+- A resumer of your own claims runs with `WorkflowRunner.ClaimRunsAsync` and passes every lease to `ResumeClaimedAsync`, which renews it first and executes nothing when it is over.
+
+## Options
+The host sets the options with the standard `Configure`, from its configuration or in code, before or after the registration of AgentLedger:
+
+```csharp
+services.Configure<WorkflowRunnerOptions>(configuration.GetSection("AgentLedger:Runner"));
+services.Configure<ResumerOptions>(options => options.MaxConcurrentRuns = 8);
+```
+
+```json
+{
+  "AgentLedger": {
+    "Runner": { "LeaseDuration": "00:01:00", "HeartbeatInterval": "00:00:20" }
+  }
+}
+```
+
+| Option | Default | Rule |
+|--------|---------|------|
+| `WorkflowRunnerOptions.Owner` | the machine name and a new GUID | not blank; a name of its own for every process |
+| `WorkflowRunnerOptions.LeaseDuration` | 30 seconds | above zero and below one day; hosts that share a database may have different ones |
+| `WorkflowRunnerOptions.HeartbeatInterval` | 10 seconds | above zero and at most half of `LeaseDuration` |
+| `ResumerOptions.PollInterval` | 10 seconds | above zero and below one day |
+| `ResumerOptions.MaxRunsPerPoll` | 10 | at least 1 |
+| `ResumerOptions.MaxConcurrentRuns` | 4 | at least 1 |
+
+- A value that breaks its rule fails the start of the host with an `OptionsValidationException`. Write a duration with its units: `"30"` reads as 30 days.
+- The values are read once, so a changed configuration needs a restart.
+- The section names are the host's choice; the library reads none by itself.
+- Version 0.1.0 took a `WorkflowRunnerOptions` from a singleton and `ResumerOptions` as an argument of `AddAgentLedgerResumer`. A host that still registers one of them as a service does not start, and the message names the replacement.
 
 ## Approvals
 A workflow waits for a person with `WaitForApprovalAsync`. The run stops with `RunStatus.Waiting` and holds no thread while it waits:
@@ -143,7 +240,7 @@ await runner.DecideAsync(runId, "approve-refund", new ApprovalDecision.Approved 
 
 - The decision is journaled, and the resumer goes on with the run; on every later resume the workflow gets the same decision without waiting again.
 - An approval that gets no decision before its deadline ends the run with `RunStatus.Expired`, and a late decision is refused.
-- A run that stopped with `RunStatus.OutcomeUnknown` waits for a person who looked the call up elsewhere, such as in the dashboard of the payment provider. `SettleOutcomeAsync` records what they found and the run goes on: with `OutcomeSettlement<TOutput>.TookEffect` the step returns the output given, and with `DidNotTakeEffect` it throws `StepFailedException` with the reason, which the workflow may catch. `TOutput` must be the output type of the tool; a `TookEffect` of another type is refused with `AGLC0304-02`, and the outcome stays unknown.
+- A run that stopped with `RunStatus.OutcomeUnknown` waits for a person who looked the call up elsewhere, such as in the dashboard of the payment provider. `SettleOutcomeAsync` records what they found and the run goes on: with `OutcomeSettlement<TOutput>.TookEffect` the step returns the output given, and with `DidNotTakeEffect` it throws `StepFailedException` with the reason, which the workflow may catch. `TOutput` must be the output type of the tool; a `TookEffect` of another type is refused with `AGLC0304-02`, one that cannot be read back from JSON or loses a value in it with `AGLC0202-01`, and the outcome stays unknown.
 
 ## Tools and their safety
 A tool declares how it behaves when its call is repeated. A payment API that does not deduplicate is never retried, but its charges can be looked up, so it is checkable:

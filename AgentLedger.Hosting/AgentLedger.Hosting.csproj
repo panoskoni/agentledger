@@ -9,4 +9,11 @@
     <ProjectReference Include="..\AgentLedger.Core\AgentLedger.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Hosting checks workflow classes at registration with the same rules the runner uses. The file
+         is compiled into both assemblies, so neither depends on an internal member of the other and
+         no helper becomes public API. -->
+    <Compile Include="..\AgentLedger.Core\Helpers\WorkflowTypes.cs" Link="Helpers\WorkflowTypes.cs" />
+  </ItemGroup>
+
 </Project>

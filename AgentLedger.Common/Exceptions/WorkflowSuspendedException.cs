@@ -8,12 +8,19 @@ namespace AgentLedger.Common.Exceptions;
 ///   sets the run running again, and the resumed workflow gets the decision from the same step.
 /// - Do not catch it. A workflow that catches it anyway cannot go on: every further step throws it
 ///   again, and the run waits even when the workflow returns or throws another exception.
+/// - The constructor is public, so a test can run a workflow on a context of its own. The runner
+///   waits only for an approval that the journal holds; an exception that a workflow creates fails
+///   the run like any other one.
 /// </remarks>
 public sealed class WorkflowSuspendedException : Exception
 {
-    internal WorkflowSuspendedException(string stepName, DateTimeOffset waitUntil)
+    /// <param name="stepName">The name of the approval step as the journal records it.</param>
+    /// <param name="waitUntil">The deadline of the approval.</param>
+    public WorkflowSuspendedException(string stepName, DateTimeOffset waitUntil)
         : base($"Step '{stepName}' waits for a decision until {waitUntil:O}.")
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+
         StepName = stepName;
         WaitUntil = waitUntil;
     }

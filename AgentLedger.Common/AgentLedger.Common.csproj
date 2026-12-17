@@ -11,13 +11,4 @@
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.0" />
   </ItemGroup>
 
-  <ItemGroup>
-    <!-- Only the library itself creates AgentLedgerException, so its constructor is internal and
-         visible to the AgentLedger projects that throw it and to the tests. -->
-    <InternalsVisibleTo Include="AgentLedger.Core" />
-    <InternalsVisibleTo Include="AgentLedger.EntityFrameworkCore" />
-    <InternalsVisibleTo Include="AgentLedger.Hosting" />
-    <InternalsVisibleTo Include="AgentLedger.Core.Tests" />
-  </ItemGroup>
-
 </Project>

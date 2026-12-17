@@ -1,5 +1,7 @@
 using System.Text.Json;
 using AgentLedger.Common.Abstractions;
+using AgentLedger.Common.Constants;
+using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
 using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Workflows;
@@ -48,6 +50,37 @@ public sealed class WorkflowRunnerTests(PostgreSqlFixture fixture) : IAsyncDispo
         (await journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Expired);
         (await journal.GetStepsAsync(runId, TestToken)).Last().Status.ShouldBe(StepStatus.Expired);
         _counter.CountOf(1).ShouldBe(0);
+    }
+
+    // Two hosts with different clocks must still agree on who holds a run. A host whose clock runs
+    // ahead would otherwise see an expired lease and execute the run next to its owner.
+    [Fact]
+    public async Task ResumeAsync_OnAHostWhoseClockIsAhead_ShouldNotTakeALiveLease()
+    {
+        // Arrange
+        var (journal, sut) = await CreateRunnerAsync();
+        var stepEntered = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = 0;
+        var workflow = new DelegateWorkflow<int, int>("long-step", (context, _, token) => context.StepAsync("wait-for-the-model", _ =>
+        {
+            Interlocked.Increment(ref executions);
+            stepEntered.TrySetResult(context.RunId);
+            return release.Task;
+        }, token));
+        _catalog.Add(workflow);
+        var start = sut.StartAsync(workflow, 1, TestToken);
+        var runId = await stepEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+        var hostAhead = new WorkflowRunner(journal, _catalog, new FakeTimeProvider(s_startTime.AddMinutes(1)), options: new WorkflowRunnerOptions { Owner = "host-ahead" });
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => hostAhead.ResumeAsync(runId, TestToken).WaitAsync(TimeSpan.FromSeconds(10), TestToken));
+        release.SetResult(1);
+        await start;
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunAlreadyActive);
+        executions.ShouldBe(1);
     }
 
     // A model response with a tool request must come back from the text column exactly, or the
