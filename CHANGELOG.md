@@ -1,6 +1,14 @@
 # Changelog
 
 ## vNext
+- Backs the security of the portal and the refund agent with tests, and checks the health of the sample hosts. ([#21](https://github.com/panoskoni/agentledger/issues/21))
+  - Breaking for callers of the sample: the refund agent accepts only tokens of the clients in `Authentication:AllowedClients`, by default `interactive.confidential`. The token of another client gets a 403, and the agent does not start without a client in the list.
+  - Breaking for the configuration of the sample: `Refunds:Approvers` takes users only. The agent does not start when an entry is blank or names a machine (`client:`), and refuses a machine at run time whatever the list says. A token whose subject is its client id counts as that of a machine.
+  - The portal forwards `/api/summary`, its only API route without a sign-in, for GET on the exact path only; another method or a path below it is a 404.
+  - `AgentLedger.Samples.Portal.Tests` runs the portal with a stubbed identity provider and refund agent, through a complete sign-in: the token and the header every forwarded call needs, the session cookie, the security headers, and the 404 of unknown `/api` and `/bff` paths.
+  - `AgentLedger.Samples.FakePayments.Tests` proves on a fake clock that the payment API records a charge before its late answer and keeps it when the caller gives up.
+  - The fake payment API is shaped like the other two hosts, and its 400 names the field that is missing instead of always the idempotency key.
+  - `compose.yaml` checks the health of the agent, the payment API and the portal, and starts a service once those it calls are healthy. The images have no shell, so each host checks itself with `--check-health`; the checks stay out of the traces.
 - Breaking: moves the libraries, the samples, the tests and the build to .NET 11. A host on .NET 10 cannot install the packages any more and stays on 0.1.0. ([#37](https://github.com/panoskoni/agentledger/issues/37))
   - .NET 10 and .NET 11 reach their end of support on the same day, 14 November 2028.
   - The packages ask for the .NET 11 versions of their dependencies: `Microsoft.Extensions.AI.Abstractions` 11.0.0 and `Npgsql.EntityFrameworkCore.PostgreSQL` 11.0.0, which brings EF Core 11. A host that still uses EF Core 10 moves to EF Core 11 with them. `Polly.Core` stays at 8.9.1. The packages with the abstractions of logging, dependency injection and hosting are gone from the list, because .NET 11 contains them.
