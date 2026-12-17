@@ -56,7 +56,7 @@ Bob never sees his own refunds in **Approvals**, and the agent refuses his decis
 - **Another user's refund:** while signed in as Alice, open the address of a refund Bob filed. The agent answers 404, as if it did not exist, so nobody learns which refunds exist.
 - **The crash demo:** `./demo/crash-demo.ps1` crashes the agent right after a payment and shows that the refund is paid once; see the [README](../README.md#see-it-in-two-minutes).
 - **The traces:** http://localhost:18888 shows each run, with a span per step and the link from a resumed run to the request that started it.
-- **The API without the portal:** the refund agent accepts any access token of the demo IdentityServer with the scope `api`. A machine caller can file and read its own refunds:
+- **The API without the portal:** the refund agent accepts the access tokens that the demo IdentityServer issued to the client of the portal, `interactive.confidential`, with the scope `api`. A machine caller can file and read its own refunds:
 
   ```powershell
   $token = (Invoke-RestMethod -Method Post https://demo.duendesoftware.com/connect/token -Body @{ grant_type = 'client_credentials'; client_id = 'interactive.confidential'; client_secret = 'secret'; scope = 'api' }).access_token

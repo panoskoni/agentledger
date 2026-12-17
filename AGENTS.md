@@ -22,7 +22,7 @@ AgentLedger is durable execution for .NET AI agents: it journals every model cal
 
 - **The libraries:** `AgentLedger.Common` (the contract), `AgentLedger.Core` (the engine), `AgentLedger.Hosting` (registration and the background resumer) and `AgentLedger.EntityFrameworkCore` (the PostgreSQL store). They ship as packages, so their public API is a promise to the hosts that use them.
 - **The samples:** `AgentLedger.Samples.RefundAgent`, `AgentLedger.Samples.FakePayments` and `AgentLedger.Samples.Portal`, a Duende BFF with the React app in `ClientApp`. They show the libraries and run locally; they are not products.
-- **The tests:** `AgentLedger.Core.Tests`, `AgentLedger.Core.IntegrationTests`, `AgentLedger.Samples.RefundAgent.Tests` and the Vitest tests of `ClientApp`. `AgentLedger.CommonTests` holds shared fakes and no tests.
+- **The tests:** `AgentLedger.Core.Tests`, `AgentLedger.Core.IntegrationTests`, `AgentLedger.Samples.RefundAgent.Tests`, `AgentLedger.Samples.FakePayments.Tests`, `AgentLedger.Samples.Portal.Tests` and the Vitest tests of `ClientApp`. `AgentLedger.CommonTests` holds shared fakes and no tests.
 
 The table in [CONTRIBUTING.md](CONTRIBUTING.md#projects) describes every project; [docs/DESIGN.md](docs/DESIGN.md) explains why it is split this way.
 

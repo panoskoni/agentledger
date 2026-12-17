@@ -317,6 +317,8 @@ services.AddChatClient(innerClient).UseOpenTelemetry();
 docker compose up --detach --build --wait
 ```
 
+The command returns once PostgreSQL and the three hosts pass their health checks. Their images have no shell, so each host checks itself: `dotnet AgentLedger.Samples.RefundAgent.dll --check-health` ends with 0 when the host in the same container answers `/health`, and with 1 otherwise.
+
 The demo shop has three orders:
 
 | Order | Total | What a refund shows |
@@ -325,7 +327,7 @@ The demo shop has three orders:
 | `order-1002` | 60 EUR | The crash demo: the host crashes right after the payment. |
 | `order-1003` | 450 EUR | Waits for a person to approve it. |
 
-The refund agent accepts only access tokens of Duende's demo IdentityServer with the scope `api`. The portal is the easy way in; a machine caller gets a token with the client credentials of the public demo client, whose secret Duende publishes, and files and reads its own refunds. A refund of `order-1003` waits until an approver decides it, which bob does in the portal:
+The refund agent accepts only access tokens of Duende's demo IdentityServer with the scope `api`, issued to a client that `Authentication:AllowedClients` names: by default the public demo client `interactive.confidential`, which the portal uses too. A token of another client gets a 403, and the agent does not start without a client in the list. The portal is the easy way in; a machine caller gets a token with the client credentials of that client, whose secret Duende publishes, and files and reads its own refunds. A refund of `order-1003` waits until an approver decides it, which bob does in the portal:
 
 ```powershell
 $token = (Invoke-RestMethod -Method Post https://demo.duendesoftware.com/connect/token -Body @{ grant_type = 'client_credentials'; client_id = 'interactive.confidential'; client_secret = 'secret'; scope = 'api' }).access_token
@@ -400,7 +402,7 @@ sequenceDiagram
 ```
 
 - **Backend for frontend:** `AgentLedger.Samples.Portal` serves the React app and handles the sign-in with Duende BFF. The access token never reaches the browser; the app sends `X-CSRF: 1` with every call, which a cross-site form or link cannot send, and the session cookie is SameSite Strict.
-- **Two kinds of token:** the calls about a user's refunds carry that user's token; the counts on the landing page carry a client credentials token of the portal itself, so they show before anybody signed in.
+- **Two kinds of token:** the calls about a user's refunds carry that user's token; the counts on the landing page carry a client credentials token of the portal itself, so they show before anybody signed in. That call is the only open one: another method or a path below `/api/summary` is a 404.
 - **The refund agent decides who sees what:** a user reads and lists only their own refunds, and the refund of somebody else is a 404. Only approvers decide and settle, never their own refunds, and the decider's name comes from the token.
 - **The app:** React 19, Vite, TypeScript, react-router, MUI and TanStack Query, which polls a run while it runs or waits. `npm run check` in `AgentLedger.Samples.Portal/ClientApp` type-checks, tests, lints and builds it, as CI does.
 - **Licence:** Duende BFF is free for development, testing and personal projects. The portal runs on your own machine, in the trial mode of the BFF, which logs that it has no licence key.
@@ -425,4 +427,4 @@ npm ci --prefix AgentLedger.Samples.Portal/ClientApp
 dotnet run --project AgentLedger.Samples.Portal --launch-profile http
 ```
 
-Without Bob's subject in `Refunds:Approvers` nobody can approve; start the refund agent with `--Refunds:Approvers:0 2` to make bob an approver.
+Without Bob's subject in `Refunds:Approvers` nobody can approve; start the refund agent with `--Refunds:Approvers:0 2` to make bob an approver. Only users can be approvers: the agent does not start when the list names a machine as `client:<client_id>`.
