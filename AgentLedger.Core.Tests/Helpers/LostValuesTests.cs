@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
@@ -100,6 +101,27 @@ public class LostValuesTests
         Find<Payment>(new Payment(25)).ShouldBeNull();
         Find<Payment?>(null).ShouldBeNull();
         Find<Item>(new Book("Dune")).ShouldBeNull();
+    }
+
+    // The comparison runs while the caller waits, so its time has to grow with the input and not with
+    // its square. The square takes more than a minute here, the linear walk well under a second; the
+    // limit leaves room for a busy machine.
+    [Fact]
+    public void Find_GivenALargeValue_ShouldVisitEveryElementOnce()
+    {
+        // Arrange
+        var payments = Enumerable.Range(0, 100_000).Select(index => new Payment(index)).ToList();
+        var byName = Enumerable.Range(0, 100_000).ToDictionary(index => $"order-{index}", index => index);
+        var watch = Stopwatch.StartNew();
+
+        // Act
+        var lostPayment = Find(payments);
+        var lostName = Find(byName);
+
+        // Assert
+        lostPayment.ShouldBeNull();
+        lostName.ShouldBeNull();
+        watch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(20));
     }
 
     #endregion

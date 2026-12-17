@@ -60,17 +60,21 @@ internal static class LostValues
     // field the given value says it.
     private static string? Find(JsonElement? stored, JsonElement? after, JsonElement? before, string path)
     {
+        // Every element is visited once. A lookup by name or by index walks the JSON from its start, which
+        // takes minutes for an input of some hundred thousand entries.
         if (after is { ValueKind: JsonValueKind.Object } objectAfter
             && before is { ValueKind: JsonValueKind.Object } objectBefore
             && stored is null or { ValueKind: JsonValueKind.Object })
         {
-            var names = new[] { stored, objectAfter, objectBefore }
-                .SelectMany(element => element?.EnumerateObject() ?? default)
-                .Select(member => member.Name)
-                .Distinct(StringComparer.Ordinal);
+            var storedMembers = MembersOf(stored);
+            var afterMembers = MembersOf(objectAfter);
+            var beforeMembers = MembersOf(objectBefore);
 
-            return names
-                .Select(name => Find(Member(stored, name), Member(objectAfter, name), Member(objectBefore, name), $"{path}.{name}"))
+            return storedMembers.Keys
+                .Concat(afterMembers.Keys)
+                .Concat(beforeMembers.Keys)
+                .Distinct(StringComparer.Ordinal)
+                .Select(name => Find(Member(storedMembers, name), Member(afterMembers, name), Member(beforeMembers, name), $"{path}.{name}"))
                 .FirstOrDefault(lost => lost is not null);
         }
 
@@ -79,8 +83,13 @@ internal static class LostValues
             && arrayAfter.GetArrayLength() == arrayBefore.GetArrayLength()
             && (stored is null || (stored is { ValueKind: JsonValueKind.Array } arrayStored && arrayStored.GetArrayLength() == arrayAfter.GetArrayLength())))
         {
-            return Enumerable.Range(0, arrayAfter.GetArrayLength())
-                .Select(index => Find(stored?[index], arrayAfter[index], arrayBefore[index], $"{path}[{index}]"))
+            var storedItems = stored is { } items
+                ? items.EnumerateArray().Select(item => (JsonElement?)item)
+                : Enumerable.Repeat<JsonElement?>(null, arrayAfter.GetArrayLength());
+
+            return storedItems
+                .Zip(arrayAfter.EnumerateArray(), arrayBefore.EnumerateArray())
+                .Select((item, index) => Find(item.First, item.Second, item.Third, $"{path}[{index}]"))
                 .FirstOrDefault(lost => lost is not null);
         }
 
@@ -89,9 +98,21 @@ internal static class LostValues
         return !AreSame(after, expected) && AreSame(before, expected) ? path : null;
     }
 
-    private static JsonElement? Member(JsonElement? element, string name)
+    // In the order of the JSON. The last of two members with one name counts, as it does for a reader.
+    private static OrderedDictionary<string, JsonElement> MembersOf(JsonElement? element)
     {
-        return element is { } value && value.TryGetProperty(name, out var member) ? member : null;
+        var members = new OrderedDictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var member in element?.EnumerateObject() ?? default)
+        {
+            members[member.Name] = member.Value;
+        }
+
+        return members;
+    }
+
+    private static JsonElement? Member(OrderedDictionary<string, JsonElement> members, string name)
+    {
+        return members.TryGetValue(name, out var member) ? member : null;
     }
 
     private static bool AreSame(JsonElement? first, JsonElement? second)
