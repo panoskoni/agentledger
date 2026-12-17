@@ -77,9 +77,9 @@ public class WorkflowRunner : IWorkflowRunner
     internal string Owner { get; }
 
     /// <summary>
-    /// How long a lease of this runner lasts without a renewal.
+    /// The lease this runner asks the store for.
     /// </summary>
-    internal TimeSpan LeaseDuration => _options.LeaseDuration;
+    internal LeaseRequest LeaseRequest => new() { Owner = Owner, Duration = _options.LeaseDuration };
 
     public async Task<Guid> EnqueueAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
     {
@@ -89,7 +89,11 @@ public class WorkflowRunner : IWorkflowRunner
 
         // Stored without a lease, so the first resumer that looks claims it.
         var run = CreateRun(workflow, input);
-        EnsureCreated(run, await _journal.CreateRunAsync(run, lease: null, cancellationToken));
+        if (await _journal.CreateRunAsync(run, lease: null, cancellationToken) is not RunCreation.Created)
+        {
+            throw RunExistsException(run);
+        }
+
         _logger.LogInformation("Enqueued run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
 
         return run.RunId;
@@ -107,7 +111,6 @@ public class WorkflowRunner : IWorkflowRunner
         // the trace every later execution links to.
         using var activity = RunTelemetry.StartRun(created, resumed: false);
         var run = created with { TraceParent = RunTelemetry.CurrentTraceParent() };
-        var lease = new RunLease { RunId = run.RunId, Owner = Owner, FencingToken = 1, ExpiresAt = run.CreatedAt + _options.LeaseDuration };
 
         // Claimed before the run is stored, and stored with the lease of this runner, so no caller
         // and no resumer can take the run before this one executes it.
@@ -116,7 +119,12 @@ public class WorkflowRunner : IWorkflowRunner
         {
             await TrackExecutionAsync(activity, run.WorkflowName, async () =>
             {
-                EnsureCreated(run, await _journal.CreateRunAsync(run, lease, cancellationToken));
+                var lease = await _journal.CreateRunAsync(run, LeaseRequest, cancellationToken) switch
+                {
+                    RunCreation.Created { Lease: { } granted } => granted,
+                    RunCreation.Created => throw new InvalidOperationException($"The journal store created run {run.RunId} without the lease it was asked for."),
+                    _ => throw RunExistsException(run)
+                };
                 _logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
 
                 return await RunUnderLeaseAsync(
@@ -150,7 +158,7 @@ public class WorkflowRunner : IWorkflowRunner
                 return run;
             }
 
-            var lease = await _journal.TryClaimRunAsync(runId, Owner, _timeProvider.GetUtcNow(), _options.LeaseDuration, cancellationToken)
+            var lease = await _journal.TryClaimRunAsync(runId, LeaseRequest, cancellationToken)
                 ?? throw new AgentLedgerException(
                     ErrorCodes.RunAlreadyActive,
                     $"Run {runId} is executing under the lease of another host; it can be resumed once that lease ends.");
@@ -183,7 +191,7 @@ public class WorkflowRunner : IWorkflowRunner
 
             // The decision is written under a lease, so it can never meet a resumer that expires
             // the run at the same moment.
-            var lease = await _journal.TryClaimRunAsync(runId, Owner, _timeProvider.GetUtcNow(), _options.LeaseDuration, cancellationToken)
+            var lease = await _journal.TryClaimRunAsync(runId, LeaseRequest, cancellationToken)
                 ?? throw new AgentLedgerException(
                     ErrorCodes.RunAlreadyActive,
                     $"Run {runId} is held by another caller or host; the decision can be sent again once it is free.");
@@ -209,7 +217,7 @@ public class WorkflowRunner : IWorkflowRunner
                 ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
             EnsureOutcomeUnknown(run);
 
-            var lease = await _journal.TryClaimRunAsync(runId, Owner, _timeProvider.GetUtcNow(), _options.LeaseDuration, cancellationToken)
+            var lease = await _journal.TryClaimRunAsync(runId, LeaseRequest, cancellationToken)
                 ?? throw new AgentLedgerException(
                     ErrorCodes.RunAlreadyActive,
                     $"Run {runId} is held by another caller or host; the settlement can be sent again once it is free.");
@@ -282,12 +290,9 @@ public class WorkflowRunner : IWorkflowRunner
 
     // The runner makes the id of every run itself, so an existing run means a clash of two new ids;
     // executing it would mix two runs in one journal.
-    private static void EnsureCreated(WorkflowRun run, RunCreation creation)
+    private static InvalidOperationException RunExistsException(WorkflowRun run)
     {
-        if (creation is not RunCreation.Created)
-        {
-            throw new InvalidOperationException($"A run with the id {run.RunId} exists already, so the new run was not stored.");
-        }
+        return new InvalidOperationException($"A run with the id {run.RunId} exists already, so the new run was not stored.");
     }
 
     private static void EnsureOutcomeUnknown(WorkflowRun run)
@@ -604,6 +609,9 @@ public class WorkflowRunner : IWorkflowRunner
     {
         var current = lease;
 
+        // By the clock of this host: the expiry in the lease is a time of the store.
+        var expiresAt = _timeProvider.GetUtcNow() + _options.LeaseDuration;
+
         try
         {
             while (true)
@@ -613,15 +621,17 @@ public class WorkflowRunner : IWorkflowRunner
                 RunLease? renewed;
                 try
                 {
-                    renewed = await _journal.RenewLeaseAsync(current, _timeProvider.GetUtcNow(), _options.LeaseDuration, stop);
+                    var renewedFrom = _timeProvider.GetUtcNow();
+                    renewed = await _journal.RenewLeaseAsync(current, _options.LeaseDuration, stop);
+                    expiresAt = renewedFrom + _options.LeaseDuration;
                 }
                 catch (Exception exception) when (!stop.IsCancellationRequested)
                 {
                     // A store that fails for a moment, also with a timeout that reads as a
                     // cancellation, is tried again at the next heartbeat; the lease counts as lost
                     // only once it expired without a renewal.
-                    _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be renewed; it expires at {ExpiresAt}.", Owner, lease.RunId, current.ExpiresAt);
-                    renewed = _timeProvider.GetUtcNow() < current.ExpiresAt ? current : null;
+                    _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be renewed; it expires at {ExpiresAt}.", Owner, lease.RunId, expiresAt);
+                    renewed = _timeProvider.GetUtcNow() < expiresAt ? current : null;
                 }
 
                 if (renewed is null)

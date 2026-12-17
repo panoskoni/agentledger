@@ -21,11 +21,20 @@ public class WorkflowRunnerTests
 
     private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
     private static readonly WorkflowRunnerOptions s_runnerOptions = new() { Owner = "this-host" };
+    private static readonly TimeSpan s_leaseDuration = s_runnerOptions.LeaseDuration;
 
-    private readonly InMemoryJournalStore _journal = new();
+    private readonly InMemoryJournalStore _journal;
     private readonly FakeTimeProvider _timeProvider = new(s_startTime);
+
+    // The store judges its leases by a clock of its own, as a database does.
+    private readonly FakeTimeProvider _storeClock = new(s_startTime);
     private readonly StepCounter _counter = new();
     private readonly DictionaryWorkflowCatalog _catalog = new();
+
+    public WorkflowRunnerTests()
+    {
+        _journal = new InMemoryJournalStore(_storeClock);
+    }
 
     // Every call passes the test's token, so a cancelled test run stops quickly.
     private static CancellationToken TestToken => TestContext.Current.CancellationToken;
@@ -279,7 +288,7 @@ public class WorkflowRunnerTests
         var runId = await sut.StartAsync(workflow, StepCount, TestToken);
 
         // Assert
-        (await _journal.TryClaimRunAsync(runId, "another-host", s_startTime, TimeSpan.FromSeconds(30), TestToken)).ShouldNotBeNull();
+        (await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken)).ShouldNotBeNull();
     }
 
     // Another host that took the lease over while a step ran owns the run now; this runner must
@@ -294,8 +303,7 @@ public class WorkflowRunnerTests
             runId = context.RunId;
             return await context.StepAsync("slow-step", async _ =>
             {
-                // Another host, whose clock says the lease expired, claims the run meanwhile.
-                await _journal.TryClaimRunAsync(context.RunId, "another-host", s_startTime.AddMinutes(5), TimeSpan.FromSeconds(30), TestToken);
+                await TakeOverAsync(context.RunId);
                 return 1;
             }, token);
         });
@@ -335,12 +343,14 @@ public class WorkflowRunnerTests
         await stepEntered.Task;
 
         // Act
+        _storeClock.Advance(s_runnerOptions.HeartbeatInterval);
         _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
         var renewed = await journal.FirstRenewal.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
 
         // Assert
         renewed.ShouldNotBeNull().ExpiresAt.ShouldBe(s_startTime + s_runnerOptions.HeartbeatInterval + s_runnerOptions.LeaseDuration);
-        (await _journal.TryClaimRunAsync(runId, "another-host", s_startTime + s_runnerOptions.LeaseDuration, s_runnerOptions.LeaseDuration, TestToken)).ShouldBeNull();
+        _storeClock.SetUtcNow(s_startTime + s_leaseDuration);
+        (await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken)).ShouldBeNull();
         release.SetResult(1);
         await start;
     }
@@ -384,7 +394,7 @@ public class WorkflowRunnerTests
         // Assert
         journal.FirstRenewal.IsCompleted.ShouldBeTrue();
         (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
-        (await _journal.TryClaimRunAsync(runId, "another-host", _timeProvider.GetUtcNow(), s_runnerOptions.LeaseDuration, TestToken)).ShouldNotBeNull();
+        (await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken)).ShouldNotBeNull();
     }
 
     // A heartbeat that finds the lease taken over must stop the run at once, so this host does not
@@ -409,7 +419,7 @@ public class WorkflowRunnerTests
         _catalog.Add(workflow);
         var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
         await stepEntered.Task;
-        await _journal.TryClaimRunAsync(runId, "another-host", s_startTime.AddMinutes(5), s_runnerOptions.LeaseDuration, TestToken);
+        await TakeOverAsync(runId);
 
         // Act
         _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
@@ -443,7 +453,7 @@ public class WorkflowRunnerTests
         _catalog.Add(workflow);
         var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
         await stepEntered.Task;
-        await _journal.TryClaimRunAsync(runId, "another-host", s_startTime.AddMinutes(5), s_runnerOptions.LeaseDuration, TestToken);
+        await TakeOverAsync(runId);
 
         // Act
         _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
@@ -592,7 +602,7 @@ public class WorkflowRunnerTests
         // Assert
         (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
         workflow.LastRunId.ShouldBe(Guid.Empty);
-        (await _journal.ClaimRunsAsync("a-resumer", s_startTime, TimeSpan.FromSeconds(30), maxCount: 10, TestToken)).ShouldHaveSingleItem().RunId.ShouldBe(runId);
+        (await _journal.ClaimRunsAsync(RequestOf("a-resumer"), s_startTime, maxCount: 10, TestToken)).ShouldHaveSingleItem().RunId.ShouldBe(runId);
     }
 
     // An enqueued run is a run like any other: a resume executes it from the first step.
@@ -624,7 +634,7 @@ public class WorkflowRunnerTests
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.EnqueueAsync(workflow, StepCount, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.WorkflowNotRegistered);
-        (await _journal.ClaimRunsAsync("a-resumer", s_startTime, TimeSpan.FromSeconds(30), maxCount: 10, TestToken)).ShouldBeEmpty();
+        (await _journal.ClaimRunsAsync(RequestOf("a-resumer"), s_startTime, maxCount: 10, TestToken)).ShouldBeEmpty();
     }
 
     #endregion
@@ -716,7 +726,7 @@ public class WorkflowRunnerTests
         var workflow = new CountingWorkflow(_counter, crashPlan);
         _catalog.Add(workflow);
         await Should.ThrowAsync<OperationCanceledException>(() => CreateRunner().StartAsync(workflow, StepCount, crashPlan.HostStopping));
-        await _journal.TryClaimRunAsync(workflow.LastRunId, "another-host", s_startTime, TimeSpan.FromSeconds(30), TestToken);
+        await _journal.TryClaimRunAsync(workflow.LastRunId, RequestOf("another-host"), TestToken);
 
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(workflow.LastRunId, TestToken));
@@ -769,7 +779,7 @@ public class WorkflowRunnerTests
         var sut = CreateRunner();
         var waiting = (await sut.GetRunAsync(workflow.LastRunId, TestToken)).ShouldNotBeNull();
         await sut.DecideAsync(workflow.LastRunId, RefundApprovalWorkflow.ApprovalName, new ApprovalDecision.Approved { DecidedBy = "alice@example.com" }, TestToken);
-        var lease = (await _journal.TryClaimRunAsync(workflow.LastRunId, "repair", _timeProvider.GetUtcNow(), TimeSpan.FromMinutes(1), TestToken)).ShouldNotBeNull();
+        var lease = (await _journal.TryClaimRunAsync(workflow.LastRunId, RequestOf("repair"), TestToken)).ShouldNotBeNull();
         await _journal.UpdateRunAsync(waiting, lease.FencingToken, TestToken);
         await _journal.ReleaseLeaseAsync(lease, TestToken);
         _timeProvider.Advance(RefundApprovalWorkflow.ExpiresAfter);
@@ -1285,6 +1295,19 @@ public class WorkflowRunnerTests
         {
             journal.FailNextCompletionOf(stepName);
         }
+    }
+
+    private static LeaseRequest RequestOf(string owner)
+    {
+        return new LeaseRequest { Owner = owner, Duration = s_leaseDuration };
+    }
+
+    // Another host takes the run over: by the clock of the store the lease of this runner expired,
+    // while the clock of this runner did not move.
+    private async Task TakeOverAsync(Guid runId)
+    {
+        _storeClock.Advance(TimeSpan.FromMinutes(5));
+        (await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken)).ShouldNotBeNull();
     }
 
     private WorkflowRunner CreateRunner(IJournalStore? journal = null)

@@ -43,7 +43,7 @@ internal sealed class WorkflowResumer(
                     // which gives it back at once when the host is stopping. A claim that the
                     // database holds past the shutdown timeout of the host leaves its leases to
                     // expire, as after a crash.
-                    var leases = await journal.ClaimRunsAsync(runner.Owner, timeProvider.GetUtcNow(), runner.LeaseDuration, freeSlots, CancellationToken.None);
+                    var leases = await journal.ClaimRunsAsync(runner.LeaseRequest, timeProvider.GetUtcNow(), freeSlots, CancellationToken.None);
                     foreach (var lease in leases)
                     {
                         // Never waits: the claim took at most as many runs as there are free slots.

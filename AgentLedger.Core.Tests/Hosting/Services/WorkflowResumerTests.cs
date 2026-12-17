@@ -127,7 +127,7 @@ public class WorkflowResumerTests
     public async Task ExecuteAsync_WhenAClaimFails_ShouldExecuteTheRunAtTheNextPoll()
     {
         // Arrange
-        var journal = new FaultyJournalStore(new InMemoryJournalStore());
+        var journal = new FaultyJournalStore(new InMemoryJournalStore(_timeProvider));
         journal.FailNextClaim();
         await using var provider = CreateProvider(journal);
         var runner = provider.GetRequiredService<IWorkflowRunner>();
@@ -153,7 +153,7 @@ public class WorkflowResumerTests
     public async Task StopAsync_RightAfterAClaim_ShouldReleaseTheClaimedRuns()
     {
         // Arrange
-        var journal = new FaultyJournalStore(new InMemoryJournalStore());
+        var journal = new FaultyJournalStore(new InMemoryJournalStore(_timeProvider));
         await using var provider = CreateProvider(journal);
         var runner = provider.GetRequiredService<IWorkflowRunner>();
         var runId = await runner.EnqueueAsync(provider.GetRequiredService<CountingWorkflow>(), 3, TestToken);
@@ -171,7 +171,7 @@ public class WorkflowResumerTests
 
         // Assert
         (await runner.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
-        (await journal.TryClaimRunAsync(runId, "another-host", _timeProvider.GetUtcNow(), TimeSpan.FromSeconds(30), TestToken)).ShouldNotBeNull();
+        (await journal.TryClaimRunAsync(runId, new LeaseRequest { Owner = "another-host", Duration = TimeSpan.FromSeconds(30) }, TestToken)).ShouldNotBeNull();
     }
 
     #endregion

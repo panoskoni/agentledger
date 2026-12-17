@@ -14,28 +14,37 @@ namespace AgentLedger.Core.Stores;
 /// - Runs and steps are immutable records, so the store hands them out without copying them;
 ///   the step lists it returns are copies.
 /// - Every operation runs under one lock, which makes each check and its write atomic.
+/// - The clock the store is created with judges the leases, so a test that passes the same fake
+///   clock to the store and to the runner expires both at once.
 /// </remarks>
-public sealed class InMemoryJournalStore : IJournalStore
+/// <param name="timeProvider">The clock of the leases.</param>
+public sealed class InMemoryJournalStore(TimeProvider timeProvider) : IJournalStore
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<Guid, RunEntry> _runs = [];
 
-    public Task<RunCreation> CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Creates a store that judges its leases by the clock of the system.
+    /// </summary>
+    public InMemoryJournalStore()
+        : this(TimeProvider.System)
+    {
+    }
+
+    public Task<RunCreation> CreateRunAsync(WorkflowRun run, LeaseRequest? lease = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
+        ValidateRequest(lease);
 
         lock (_lock)
         {
-            var entry = new RunEntry(run)
+            var entry = new RunEntry(run);
+            if (!_runs.TryAdd(run.RunId, entry))
             {
-                LeaseOwner = lease?.Owner,
-                LeaseExpiresAt = lease?.ExpiresAt,
-                FencingToken = lease?.FencingToken ?? 0
-            };
+                return Task.FromResult<RunCreation>(new RunCreation.AlreadyExists());
+            }
 
-            return Task.FromResult<RunCreation>(_runs.TryAdd(run.RunId, entry)
-                ? new RunCreation.Created()
-                : new RunCreation.AlreadyExists());
+            return Task.FromResult<RunCreation>(new RunCreation.Created(lease is null ? null : entry.Claim(lease, timeProvider.GetUtcNow())));
         }
     }
 
@@ -121,53 +130,60 @@ public sealed class InMemoryJournalStore : IJournalStore
         return Task.CompletedTask;
     }
 
-    public Task<RunLease?> TryClaimRunAsync(Guid runId, string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken = default)
+    public Task<RunLease?> TryClaimRunAsync(Guid runId, LeaseRequest request, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentNullException.ThrowIfNull(request);
+        ValidateRequest(request);
 
         lock (_lock)
         {
-            var lease = _runs.TryGetValue(runId, out var entry) && !entry.HasLiveLease(now)
-                ? entry.Claim(owner, now + duration)
+            var leaseNow = timeProvider.GetUtcNow();
+            var lease = _runs.TryGetValue(runId, out var entry) && !entry.HasLiveLease(leaseNow)
+                ? entry.Claim(request, leaseNow)
                 : null;
 
             return Task.FromResult(lease);
         }
     }
 
-    public Task<IReadOnlyList<RunLease>> ClaimRunsAsync(string owner, DateTimeOffset now, TimeSpan duration, int maxCount, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<RunLease>> ClaimRunsAsync(LeaseRequest request, DateTimeOffset now, int maxCount, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentNullException.ThrowIfNull(request);
+        ValidateRequest(request);
 
         lock (_lock)
         {
+            var leaseNow = timeProvider.GetUtcNow();
             IReadOnlyList<RunLease> leases =
             [
                 .. _runs.Values
-                    .Where(entry => entry.NeedsWork(now) && !entry.HasLiveLease(now))
+                    .Where(entry => entry.NeedsWork(now) && !entry.HasLiveLease(leaseNow))
                     .OrderBy(entry => entry.Run.UpdatedAt)
                     .Take(maxCount)
-                    .Select(entry => entry.ClaimForResumer(owner, now, now + duration))
+                    .Select(entry => entry.ClaimForResumer(request, leaseNow, now))
             ];
 
             return Task.FromResult(leases);
         }
     }
 
-    public Task<RunLease?> RenewLeaseAsync(RunLease lease, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken = default)
+    public Task<RunLease?> RenewLeaseAsync(RunLease lease, TimeSpan duration, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero);
 
         lock (_lock)
         {
-            if (!_runs.TryGetValue(lease.RunId, out var entry) || !entry.IsHeldBy(lease))
+            var leaseNow = timeProvider.GetUtcNow();
+            if (!_runs.TryGetValue(lease.RunId, out var entry) || !entry.IsHeldBy(lease) || !entry.HasLiveLease(leaseNow))
             {
                 return Task.FromResult<RunLease?>(null);
             }
 
-            entry.LeaseExpiresAt = now + duration;
+            var expiresAt = leaseNow + duration;
+            entry.LeaseExpiresAt = expiresAt;
 
-            return Task.FromResult<RunLease?>(lease with { ExpiresAt = now + duration });
+            return Task.FromResult<RunLease?>(lease with { ExpiresAt = expiresAt });
         }
     }
 
@@ -185,6 +201,15 @@ public sealed class InMemoryJournalStore : IJournalStore
         }
 
         return Task.CompletedTask;
+    }
+
+    private static void ValidateRequest(LeaseRequest? request)
+    {
+        if (request is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(request.Owner);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(request.Duration, TimeSpan.Zero);
+        }
     }
 
     private static AgentLedgerException RunNotFound(Guid runId)
@@ -238,22 +263,23 @@ public sealed class InMemoryJournalStore : IJournalStore
             return FencingToken == lease.FencingToken && string.Equals(LeaseOwner, lease.Owner, StringComparison.Ordinal);
         }
 
-        public RunLease Claim(string owner, DateTimeOffset expiresAt)
+        public RunLease Claim(LeaseRequest request, DateTimeOffset leaseNow)
         {
+            var expiresAt = leaseNow + request.Duration;
             FencingToken++;
-            LeaseOwner = owner;
+            LeaseOwner = request.Owner;
             LeaseExpiresAt = expiresAt;
 
-            return new RunLease { RunId = Run.RunId, Owner = owner, FencingToken = FencingToken, ExpiresAt = expiresAt };
+            return new RunLease { RunId = Run.RunId, Owner = request.Owner, FencingToken = FencingToken, ExpiresAt = expiresAt };
         }
 
         // A resumer's claim also moves the run to the back of the queue, so a run that fails on
         // every resume does not take every claim.
-        public RunLease ClaimForResumer(string owner, DateTimeOffset now, DateTimeOffset expiresAt)
+        public RunLease ClaimForResumer(LeaseRequest request, DateTimeOffset leaseNow, DateTimeOffset updatedAt)
         {
-            Run = Run with { UpdatedAt = now };
+            Run = Run with { UpdatedAt = updatedAt };
 
-            return Claim(owner, expiresAt);
+            return Claim(request, leaseNow);
         }
     }
 }

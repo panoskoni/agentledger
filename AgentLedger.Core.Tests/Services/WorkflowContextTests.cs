@@ -6,6 +6,7 @@ using AgentLedger.Common.Models;
 using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Tools;
 using AgentLedger.CommonTests.Workflows;
+using AgentLedger.Core.Options;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
 using Microsoft.Extensions.AI;
@@ -24,7 +25,7 @@ public class WorkflowContextTests
     // Three attempts without a wait between them, so a test that spends a budget needs no clock.
     private static readonly RetryBudget s_quickBudget = new(MaxAttempts: 3, AttemptTimeout: TimeSpan.FromSeconds(10), BaseDelay: TimeSpan.Zero);
 
-    private readonly InMemoryJournalStore _journal = new();
+    private readonly InMemoryJournalStore _journal;
     private readonly FakeTimeProvider _timeProvider = new(s_startTime);
     private readonly DictionaryWorkflowCatalog _catalog = new();
     private readonly WorkflowRunner _sut;
@@ -35,6 +36,7 @@ public class WorkflowContextTests
 
     public WorkflowContextTests()
     {
+        _journal = new InMemoryJournalStore(_timeProvider);
         _sut = new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
     }
 
@@ -700,7 +702,7 @@ public class WorkflowContextTests
         // Arrange
         var tool = new FakePaymentTool(ToolPolicy.NeverRetried) { Failure = PaymentFailure.Hang };
         var workflow = CreatePaymentWorkflow(tool);
-        var start = _sut.StartAsync(workflow, s_payment, TestToken);
+        var start = CreateRunnerWithALongLease().StartAsync(workflow, s_payment, TestToken);
         await tool.Called;
 
         // Act
@@ -721,7 +723,7 @@ public class WorkflowContextTests
         // Arrange
         var tool = new FakePaymentTool(ToolPolicy.Checkable) { Failure = PaymentFailure.HangAfterCharging };
         var workflow = CreatePaymentWorkflow(tool);
-        var start = _sut.StartAsync(workflow, s_payment, TestToken);
+        var start = CreateRunnerWithALongLease().StartAsync(workflow, s_payment, TestToken);
         await tool.Called;
 
         // Act
@@ -742,7 +744,7 @@ public class WorkflowContextTests
         // Arrange
         var tool = new FakePaymentTool(ToolPolicy.Checkable) { Failure = PaymentFailure.HangAfterCharging, IgnoresToken = true };
         var workflow = CreatePaymentWorkflow(tool);
-        var start = _sut.StartAsync(workflow, s_payment, TestToken);
+        var start = CreateRunnerWithALongLease().StartAsync(workflow, s_payment, TestToken);
         await tool.Called;
 
         // Act
@@ -1273,6 +1275,13 @@ public class WorkflowContextTests
         public string OrderId { get; } = orderId;
 
         public OrderNode? Next { get; set; }
+    }
+
+    // For the tests that move the clock by the whole timeout of a call at once: the timeout is as long
+    // as the default lease, so the jump would end the lease before a heartbeat could renew it.
+    private WorkflowRunner CreateRunnerWithALongLease()
+    {
+        return new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, new WorkflowRunnerOptions { LeaseDuration = TimeSpan.FromMinutes(5) });
     }
 
     // A workflow that charges one order with the tool, and remembers the id of its run, so a test

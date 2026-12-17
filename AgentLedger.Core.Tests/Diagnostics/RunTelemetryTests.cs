@@ -26,9 +26,13 @@ public sealed class RunTelemetryTests : IDisposable
 
     private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
     private static readonly WorkflowRunnerOptions s_runnerOptions = new() { Owner = "this-host" };
+    private static readonly TimeSpan s_leaseDuration = s_runnerOptions.LeaseDuration;
 
-    private readonly InMemoryJournalStore _journal = new();
+    private readonly InMemoryJournalStore _journal;
     private readonly FakeTimeProvider _timeProvider = new(s_startTime);
+
+    // The store judges its leases by a clock of its own, as a database does.
+    private readonly FakeTimeProvider _storeClock = new(s_startTime);
     private readonly StepCounter _counter = new();
     private readonly DictionaryWorkflowCatalog _catalog = new();
     private readonly SpanRecorder _spans = new();
@@ -37,6 +41,7 @@ public sealed class RunTelemetryTests : IDisposable
 
     public RunTelemetryTests()
     {
+        _journal = new InMemoryJournalStore(_storeClock);
         _sut = new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, s_runnerOptions, _metrics.GetRequiredService<IMeterFactory>());
     }
 
@@ -227,7 +232,7 @@ public sealed class RunTelemetryTests : IDisposable
         var workflow = new DelegateWorkflow<int, int>(WorkflowName, async (context, _, token) =>
             await context.StepAsync("slow-step", async _ =>
             {
-                await _journal.TryClaimRunAsync(context.RunId, "another-host", s_startTime.AddMinutes(5), TimeSpan.FromSeconds(30), TestToken);
+                await TakeOverAsync(context.RunId);
                 return 1;
             }, token));
         _catalog.Add(workflow);
@@ -266,7 +271,7 @@ public sealed class RunTelemetryTests : IDisposable
         using var trace = _spans.StartTrace();
         var start = _sut.StartAsync(workflow, 1, TestToken);
         await stepEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
-        await _journal.TryClaimRunAsync(runId, "another-host", s_startTime.AddMinutes(5), s_runnerOptions.LeaseDuration, TestToken);
+        await TakeOverAsync(runId);
 
         // Act
         _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
@@ -433,7 +438,7 @@ public sealed class RunTelemetryTests : IDisposable
         using var trace = _spans.StartTrace();
         var resume = _sut.ResumeAsync(runId, TestToken);
         await stepEntered.Task.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
-        await _journal.TryClaimRunAsync(runId, "another-host", s_startTime.AddMinutes(5), s_runnerOptions.LeaseDuration, TestToken);
+        await TakeOverAsync(runId);
 
         // Act
         _timeProvider.Advance(s_runnerOptions.HeartbeatInterval);
@@ -469,7 +474,7 @@ public sealed class RunTelemetryTests : IDisposable
             await Should.ThrowAsync<OperationCanceledException>(() => _sut.StartAsync(workflow, 2, crashPlan.HostStopping));
         }
 
-        var lease = (await _journal.TryClaimRunAsync(workflow.LastRunId, "this-host", s_startTime, s_runnerOptions.LeaseDuration, TestToken)).ShouldNotBeNull();
+        var lease = (await _journal.TryClaimRunAsync(workflow.LastRunId, RequestOf("this-host"), TestToken)).ShouldNotBeNull();
 
         // Act
         await _sut.ResumeClaimedAsync(lease, TestToken);
@@ -575,5 +580,18 @@ public sealed class RunTelemetryTests : IDisposable
     {
         _spans.Dispose();
         _metrics.Dispose();
+    }
+
+    private static LeaseRequest RequestOf(string owner)
+    {
+        return new LeaseRequest { Owner = owner, Duration = s_leaseDuration };
+    }
+
+    // Another host takes the run over: by the clock of the store the lease of this runner expired,
+    // while the clock of this runner did not move.
+    private async Task TakeOverAsync(Guid runId)
+    {
+        _storeClock.Advance(TimeSpan.FromMinutes(5));
+        (await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken)).ShouldNotBeNull();
     }
 }

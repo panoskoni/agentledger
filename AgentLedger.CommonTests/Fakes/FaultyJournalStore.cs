@@ -78,7 +78,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
         _afterNextClaim = action;
     }
 
-    public Task<RunCreation> CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
+    public Task<RunCreation> CreateRunAsync(WorkflowRun run, LeaseRequest? lease = null, CancellationToken cancellationToken = default)
     {
         return inner.CreateRunAsync(run, lease, cancellationToken);
     }
@@ -126,12 +126,12 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
         return inner.CompleteStepAsync(step, fencingToken, cancellationToken);
     }
 
-    public Task<RunLease?> TryClaimRunAsync(Guid runId, string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken = default)
+    public Task<RunLease?> TryClaimRunAsync(Guid runId, LeaseRequest request, CancellationToken cancellationToken = default)
     {
-        return inner.TryClaimRunAsync(runId, owner, now, duration, cancellationToken);
+        return inner.TryClaimRunAsync(runId, request, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<RunLease>> ClaimRunsAsync(string owner, DateTimeOffset now, TimeSpan duration, int maxCount, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<RunLease>> ClaimRunsAsync(LeaseRequest request, DateTimeOffset now, int maxCount, CancellationToken cancellationToken = default)
     {
         if (_failNextClaim)
         {
@@ -139,7 +139,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
             throw LostConnection();
         }
 
-        var leases = await inner.ClaimRunsAsync(owner, now, duration, maxCount, cancellationToken);
+        var leases = await inner.ClaimRunsAsync(request, now, maxCount, cancellationToken);
         if (leases.Count > 0 && Interlocked.Exchange(ref _afterNextClaim, null) is { } action)
         {
             // Off the caller's thread, so a host that starts the resumer has returned from its start.
@@ -150,7 +150,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
         return leases;
     }
 
-    public async Task<RunLease?> RenewLeaseAsync(RunLease lease, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken = default)
+    public async Task<RunLease?> RenewLeaseAsync(RunLease lease, TimeSpan duration, CancellationToken cancellationToken = default)
     {
         if (_renewalFailure is { } failure)
         {
@@ -158,7 +158,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
             throw failure;
         }
 
-        var renewed = await inner.RenewLeaseAsync(lease, now, duration, cancellationToken);
+        var renewed = await inner.RenewLeaseAsync(lease, duration, cancellationToken);
         _renewalAttempted.TrySetResult(renewed);
 
         return renewed;

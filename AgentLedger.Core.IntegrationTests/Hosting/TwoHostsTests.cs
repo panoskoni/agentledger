@@ -58,7 +58,7 @@ public sealed class TwoHostsTests(PostgreSqlFixture fixture)
         var log = new LoggingWorkflow.ExecutionLog();
         await using var host = await TestHost.CreateAsync(connectionString, "host-b", log);
         var runId = await host.Runner.EnqueueAsync(host.Workflow<LoggingWorkflow>(), StepCount, TestToken);
-        var deadLease = (await host.Journal.TryClaimRunAsync(runId, "dead-host", DateTimeOffset.UtcNow, TimeSpan.FromSeconds(2), TestToken)).ShouldNotBeNull();
+        var deadLease = (await host.Journal.TryClaimRunAsync(runId, new LeaseRequest { Owner = "dead-host", Duration = TimeSpan.FromSeconds(2) }, TestToken)).ShouldNotBeNull();
         var stepOfTheDeadHost = new StepRecord { RunId = runId, Sequence = 0, Name = "step-0", Status = StepStatus.Completed, ResultJson = "1", StartedAt = DateTimeOffset.UtcNow, CompletedAt = DateTimeOffset.UtcNow };
         await host.Journal.AppendStepAsync(stepOfTheDeadHost, deadLease.FencingToken, TestToken);
 
