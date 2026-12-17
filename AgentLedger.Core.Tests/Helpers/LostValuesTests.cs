@@ -354,9 +354,14 @@ public class LostValuesTests
         [JsonInclude]
         public string? OrderId { get; private set; }
 
+        // As the types of Microsoft.Extensions.AI store their experimental members.
+        [JsonInclude]
+        [JsonPropertyName("currency")]
+        internal string? CurrencyCore { get; set; }
+
         public static OrderWithIncludedMembers Create(string orderId, int lines)
         {
-            return new OrderWithIncludedMembers { OrderId = orderId, Lines = lines };
+            return new OrderWithIncludedMembers { OrderId = orderId, Lines = lines, CurrencyCore = "EUR" };
         }
     }
 
