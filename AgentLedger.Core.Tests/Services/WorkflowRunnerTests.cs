@@ -20,6 +20,66 @@ public class WorkflowRunnerTests
 {
     private const int StepCount = 5;
 
+    // The response of a model call with every kind of content, as version 0.1.0 recorded it.
+    private const string RecordedModelResponse =
+        """
+        {
+          "messages": [
+            {
+              "role": "assistant",
+              "contents": [
+                {
+                  "$type": "text",
+                  "text": "Refund order-1."
+                },
+                {
+                  "$type": "reasoning",
+                  "text": "The order is paid."
+                },
+                {
+                  "$type": "functionCall",
+                  "name": "refund",
+                  "arguments": {
+                    "orderId": "order-1",
+                    "amount": 25
+                  },
+                  "informationalOnly": false,
+                  "callId": "call-1"
+                },
+                {
+                  "$type": "data",
+                  "uri": "data:text/plain;base64,aGk="
+                },
+                {
+                  "$type": "uri",
+                  "uri": "https://example.com/a.png",
+                  "mediaType": "image/png"
+                },
+                {
+                  "$type": "error",
+                  "message": "e",
+                  "errorCode": "c"
+                },
+                {
+                  "$type": "usage",
+                  "details": {
+                    "inputTokenCount": 1
+                  }
+                }
+              ]
+            }
+          ],
+          "responseId": "response-1",
+          "modelId": "model-1",
+          "createdAt": "2026-12-03T09:00:00+00:00",
+          "finishReason": "tool_calls",
+          "usage": {
+            "inputTokenCount": 12,
+            "outputTokenCount": 5
+          }
+        }
+        """;
+
     private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
 
     // An id that a caller chose and kept, so it can send its request again.
@@ -1425,6 +1485,80 @@ public class WorkflowRunnerTests
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().ResumeAsync(runId, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+    }
+
+    // The steps of an unfinished run as version 0.1.0 recorded them, one of every kind. An upgrade must
+    // replay all of them with their values; nothing that ran before may run again.
+    [Fact]
+    public async Task ResumeAsync_GivenAJournalOfVersion010_ShouldReplayEveryStepWithItsValue()
+    {
+        // Arrange
+        var runId = Guid.CreateVersion7(s_startTime);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "refunding", InputJson = """{"OrderId":"order-1","Amount":25.00}""", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
+        (string Name, string ResultJson)[] recorded =
+        [
+            ("look-up-charge", """{"PaymentId":"payment-1","OrderId":"order-1","Amount":25.00,"IdempotencyKey":"key-1"}"""),
+            ("send-mail", "null"),
+            ("count-items", """{"A":1}"""),
+            ("agentledger:utc-now", "\"2026-12-03T09:00:00.1234567+00:00\""),
+            ("agentledger:new-id", "\"01a284a7-c5d8-70ce-83d5-4aa27dd1735a\""),
+            ("ask-for-nothing", """{"messages":[]}"""),
+            ("read-request", RecordedModelResponse),
+            ("approve-refund", """{"$decision":"approved","DecidedBy":"alice@example.com","Comment":"Fine."}"""),
+            ("charge-card", """{"PaymentId":"payment-2","OrderId":"order-1","Amount":25.00,"IdempotencyKey":"key-2"}""")
+        ];
+        for (var index = 0; index < recorded.Length; index++)
+        {
+            await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = index, Name = recorded[index].Name, Status = StepStatus.Completed, ResultJson = recorded[index].ResultJson, StartedAt = s_startTime, CompletedAt = s_startTime }, fencingToken: 0, TestToken);
+        }
+
+        var executed = 0;
+        var chatClient = new FakeChatClient();
+        var tool = new FakePaymentTool(ToolPolicy.NeverRetried);
+        var values = new List<object?>();
+        _catalog.Add(new DelegateWorkflow<PaymentRequest, string>("refunding", async (context, input, token) =>
+        {
+            values.Add(input);
+            values.Add(await context.StepAsync("look-up-charge", _ => Task.FromResult(new PaymentReceipt($"{++executed}", "", 0, "")), token));
+            await context.StepAsync("send-mail", _ =>
+            {
+                executed++;
+                return Task.CompletedTask;
+            }, token);
+            values.Add((await context.StepAsync<object>("count-items", _ => Task.FromResult<object>(++executed), token)).ToString());
+            values.Add(await context.GetUtcNowAsync(token));
+            values.Add(await context.NewIdAsync(token));
+            values.Add((await context.CallModelAsync("ask-for-nothing", chatClient, [], cancellationToken: token)).Messages.Count);
+            var response = await context.CallModelAsync("read-request", chatClient, [], cancellationToken: token);
+            values.Add(string.Join(' ', response.Messages.Single().Contents.Select(content => content.GetType().Name)));
+            values.Add(response.Usage?.InputTokenCount);
+            values.Add(await context.WaitForApprovalAsync("approve-refund", "Refund?", TimeSpan.FromDays(1), token));
+            values.Add(await context.CallToolAsync(tool, input, token));
+
+            return "refunded";
+        }));
+
+        // Act
+        var run = await CreateRunner().ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        values.ShouldBe(
+        [
+            new PaymentRequest("order-1", 25.00m),
+            new PaymentReceipt("payment-1", "order-1", 25.00m, "key-1"),
+            """{"A":1}""",
+            new DateTimeOffset(2026, 12, 3, 9, 0, 0, TimeSpan.Zero).AddTicks(1234567),
+            Guid.Parse("01a284a7-c5d8-70ce-83d5-4aa27dd1735a"),
+            0,
+            "TextContent TextReasoningContent FunctionCallContent DataContent UriContent ErrorContent UsageContent",
+            12L,
+            new ApprovalDecision.Approved { DecidedBy = "alice@example.com", Comment = "Fine." },
+            new PaymentReceipt("payment-2", "order-1", 25.00m, "key-2")
+        ]);
+        executed.ShouldBe(0);
+        chatClient.Requests.ShouldBe(0);
+        tool.Calls.ShouldBeEmpty();
     }
 
     // A host that forgot to register a workflow must learn it from the code, and the run must stay

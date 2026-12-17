@@ -1,5 +1,4 @@
 using System.Runtime.ExceptionServices;
-using System.Text.Json;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
@@ -120,7 +119,7 @@ internal sealed class WorkflowContext(
                 token => tool.InvokeAsync(input, CreateCall(slot.Name, ++attempt), token),
                 tool.Policy.Budget,
                 exception => exception is not ToolRejectedException,
-                jsonOptions: null,
+                format: null,
                 StepKind.ToolCall(tool),
                 cancellationToken);
         });
@@ -150,7 +149,7 @@ internal sealed class WorkflowContext(
         List<ChatMessage> requestMessages = [.. messages];
 
         return RunStepAsync(name, slot => slot.Recorded is { } recorded
-            ? Task.FromResult(Replay<ChatResponse>(recorded, AIJsonUtilities.DefaultOptions))
+            ? Task.FromResult(Replay<ChatResponse>(recorded, JournalFormat.ModelResponse))
             : ExecuteAsync(
                 slot,
                 async token =>
@@ -162,7 +161,7 @@ internal sealed class WorkflowContext(
                 },
                 modelBudget,
                 exception => exception is not AgentLedgerException && !IsPermanentHttpFailure(exception),
-                AIJsonUtilities.DefaultOptions,
+                JournalFormat.ModelResponse,
                 StepKind.Model,
                 cancellationToken));
     }
@@ -349,7 +348,7 @@ internal sealed class WorkflowContext(
     {
         return RunStepAsync(name, slot => slot.Recorded is { } recorded
             ? Task.FromResult(Replay<TResult>(recorded))
-            : ExecuteAsync(slot, action, budget: null, shouldRetry: null, jsonOptions: null, StepKind.Step, cancellationToken));
+            : ExecuteAsync(slot, action, budget: null, shouldRetry: null, format: null, StepKind.Step, cancellationToken));
     }
 
     // Steps run one at a time: the position of a step is its place in the order of calls, and two
@@ -410,7 +409,7 @@ internal sealed class WorkflowContext(
         Func<CancellationToken, Task<TResult>> action,
         RetryBudget? budget,
         Func<Exception, bool>? shouldRetry,
-        JsonSerializerOptions? jsonOptions,
+        JournalFormat? format,
         StepKind kind,
         CancellationToken cancellationToken)
     {
@@ -418,7 +417,7 @@ internal sealed class WorkflowContext(
         // replayed, because a replay runs nothing.
         ThrowIfCutOff();
 
-        return TrackStepAsync(slot, kind, () => ExecuteUntrackedAsync(slot, action, budget, shouldRetry, jsonOptions, cancellationToken));
+        return TrackStepAsync(slot, kind, () => ExecuteUntrackedAsync(slot, action, budget, shouldRetry, format, cancellationToken));
     }
 
     // Records a step that is executed as a span and in the metrics, with how it ended.
@@ -459,7 +458,7 @@ internal sealed class WorkflowContext(
         Func<CancellationToken, Task<TResult>> action,
         RetryBudget? budget,
         Func<Exception, bool>? shouldRetry,
-        JsonSerializerOptions? jsonOptions,
+        JournalFormat? format,
         CancellationToken cancellationToken)
     {
         // The action stops with the run as well as with the token of the step, so a workflow that
@@ -483,7 +482,7 @@ internal sealed class WorkflowContext(
 
             // Inside the try, because a result that cannot be stored fails the step the same way on
             // every attempt.
-            resultJson = JournalSerializer.Serialize(result, jsonOptions);
+            resultJson = JournalSerializer.Serialize(result, format);
         }
         catch (Exception exception) when (IsCutOff())
         {
@@ -516,7 +515,7 @@ internal sealed class WorkflowContext(
         // values and types on the first attempt as on a replay. Read after the record, because the
         // work is done: a result that cannot be read back is a mistake in its type, so the run stays
         // running with the result in the journal and goes on once the type is fixed.
-        return JournalSerializer.Deserialize<TResult>(resultJson, $"step '{slot.Name}' of run {RunId}", jsonOptions);
+        return JournalSerializer.Deserialize<TResult>(resultJson, $"step '{slot.Name}' of run {RunId}", format);
     }
 
     // Calls a tool that is not safe to retry. The started record goes into the journal before the
@@ -702,13 +701,13 @@ internal sealed class WorkflowContext(
         return JournalWriter.WriteAsync(() => journal.CompleteStepAsync(step, fencingToken, CancellationToken.None), $"the outcome of step '{slot.Name}' of run {RunId}");
     }
 
-    private TResult Replay<TResult>(StepRecord recorded, JsonSerializerOptions? jsonOptions = null)
+    private TResult Replay<TResult>(StepRecord recorded, JournalFormat? format = null)
     {
         var error = recorded.Error ?? new RecordedError("Unknown", "The step has no recorded error.");
 
         return recorded.Status switch
         {
-            StepStatus.Completed => JournalSerializer.Deserialize<TResult>(recorded.ResultJson, $"step '{recorded.Name}' of run {RunId}", jsonOptions),
+            StepStatus.Completed => JournalSerializer.Deserialize<TResult>(recorded.ResultJson, $"step '{recorded.Name}' of run {RunId}", format),
             StepStatus.Failed => throw new StepFailedException(recorded.Name, error),
             StepStatus.OutcomeUnknown => throw RememberUnknownOutcome(new ToolOutcomeUnknownException(recorded.Name, error)),
             _ => throw new AgentLedgerException(

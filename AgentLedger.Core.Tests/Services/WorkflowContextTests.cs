@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
@@ -256,6 +257,32 @@ public class WorkflowContextTests
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeAsync(runId, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+    }
+
+    // A member renamed while a run was unfinished used to resume as 0, and the run completed with it.
+    // The run must wait for code that keeps the recorded name instead.
+    [Fact]
+    public async Task StepAsync_GivenARenamedMemberOfARecordedResult_ShouldStopTheResumeUntilTheNameIsKept()
+    {
+        // Arrange
+        var runId = Guid.CreateVersion7(s_startTime);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "pricing", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
+        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "look-up-price", Status = StepStatus.Completed, ResultJson = """{"Amount":25}""", StartedAt = s_startTime, CompletedAt = s_startTime }, fencingToken: 0, TestToken);
+        _catalog.Add(new DelegateWorkflow<int, decimal>("pricing", async (context, _, token) =>
+            (await context.StepAsync("look-up-price", _ => Task.FromResult(new RenamedPrice { Total = 1 }), token)).Total));
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeAsync(runId, TestToken));
+        var status = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status;
+        _catalog.Add(new DelegateWorkflow<int, decimal>("pricing", async (context, _, token) =>
+            (await context.StepAsync("look-up-price", _ => Task.FromResult(new RenamedPriceThatKeepsTheName { Total = 1 }), token)).Total));
+        var run = await _sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        status.ShouldBe(RunStatus.Running);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("25");
     }
 
     // The work of the step is done, only its type cannot be read back from JSON. Failing the run
@@ -1238,6 +1265,26 @@ public class WorkflowContextTests
         chatClient.Requests.ShouldBe(1);
     }
 
+    // A step that became a model call while a run was unfinished used to resume with a response without
+    // messages, and the workflow went on as if the model had said nothing.
+    [Fact]
+    public async Task CallModelAsync_GivenARecordedResultOfAnotherStep_ShouldThrowStepResultUnreadableAndNotAskTheModel()
+    {
+        // Arrange
+        var runId = Guid.CreateVersion7(s_startTime);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "asking", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
+        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "read-request", Status = StepStatus.Completed, ResultJson = """{"OrderId":"order-1"}""", StartedAt = s_startTime, CompletedAt = s_startTime }, fencingToken: 0, TestToken);
+        var chatClient = new FakeChatClient().Answer("Refund approved.");
+        _catalog.Add(new DelegateWorkflow<int, string>("asking", async (context, _, token) =>
+            (await context.CallModelAsync("read-request", chatClient, [new ChatMessage(ChatRole.User, "Refund order-1?")], cancellationToken: token)).Text));
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeAsync(runId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        chatClient.Requests.ShouldBe(0);
+    }
+
     // The arguments of a tool request read back as JsonElement on a replay. The first attempt must
     // see the same types, or the workflow could take another branch after a resume.
     [Fact]
@@ -1464,6 +1511,17 @@ public class WorkflowContextTests
         public string OrderId { get; } = orderId;
 
         public OrderNode? Next { get; set; }
+    }
+
+    private sealed record RenamedPrice
+    {
+        public decimal Total { get; init; }
+    }
+
+    private sealed record RenamedPriceThatKeepsTheName
+    {
+        [JsonPropertyName("Amount")]
+        public decimal Total { get; init; }
     }
 
     // JSON writes a value of this type, but cannot create one when it reads it back.

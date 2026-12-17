@@ -9,10 +9,6 @@ namespace AgentLedger.Core.Helpers;
 /// </summary>
 internal static class JournalSerializer
 {
-    // General defaults keep the property names as they are declared, so the stored JSON reads
-    // like the C# types it came from.
-    private static readonly JsonSerializerOptions s_options = new(JsonSerializerDefaults.General);
-
     /// <summary>
     /// The name the journal records for the type of a value, so a later write can be checked
     /// against it.
@@ -28,10 +24,10 @@ internal static class JournalSerializer
     }
 
     /// <param name="value">The value to store.</param>
-    /// <param name="options">The options of a value that needs its own, such as a model response; <c>null</c> for the journal defaults.</param>
-    public static string Serialize<T>(T value, JsonSerializerOptions? options = null)
+    /// <param name="format">The format of a value that needs its own, such as a model response; <c>null</c> for <see cref="JournalFormat.Value"/>.</param>
+    public static string Serialize<T>(T value, JournalFormat? format = null)
     {
-        return JsonSerializer.Serialize(value, options ?? s_options);
+        return JsonSerializer.Serialize(value, (format ?? JournalFormat.Value).WriteOptions);
     }
 
     /// <summary>
@@ -57,14 +53,17 @@ internal static class JournalSerializer
     /// workflow.
     /// </summary>
     /// <remarks>
-    /// System.Text.Json skips properties it does not know and leaves missing ones at their default,
-    /// so a renamed or removed property reads as its default without an error.
+    /// A change that leaves no trace in the JSON still reads without an error: a new property that is
+    /// neither <c>required</c> nor a constructor parameter, a property that lost its setter, and a
+    /// recorded <c>null</c>. docs/DESIGN.md section 15 lists them.
     /// </remarks>
     /// <param name="json">The recorded JSON.</param>
     /// <param name="description">What the value is, for the error message, for example "step 'charge' of run ...".</param>
-    /// <param name="options">The options the value was written with; <c>null</c> for the journal defaults.</param>
-    public static T Deserialize<T>(string? json, string description, JsonSerializerOptions? options = null)
+    /// <param name="format">The format the value was written with; <c>null</c> for <see cref="JournalFormat.Value"/>.</param>
+    public static T Deserialize<T>(string? json, string description, JournalFormat? format = null)
     {
+        format ??= JournalFormat.Value;
+
         if (json is null)
         {
             // A value of null is stored as the text "null", so there is nothing to read here.
@@ -73,7 +72,12 @@ internal static class JournalSerializer
 
         try
         {
-            return JsonSerializer.Deserialize<T>(json, options ?? s_options)!;
+            if (format.ExpectedMember is { } member)
+            {
+                EnsureMember(json, member);
+            }
+
+            return JsonSerializer.Deserialize<T>(json, format.ReadOptions)!;
         }
         catch (Exception exception)
         {
@@ -83,6 +87,15 @@ internal static class JournalSerializer
                 ErrorCodes.StepResultUnreadable,
                 $"The JSON of {description} cannot be read as {typeof(T).Name}: the type changed after the value was recorded, or it cannot be read back from JSON at all. The inner exception names the cause.",
                 exception);
+        }
+    }
+
+    private static void EnsureMember(string json, string member)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (document.RootElement.ValueKind is not JsonValueKind.Object || !document.RootElement.TryGetProperty(member, out _))
+        {
+            throw new JsonException($"The JSON has no member '{member}', so it was recorded as a value of another type.");
         }
     }
 }
