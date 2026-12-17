@@ -1,0 +1,968 @@
+{
+  "openapi": "3.2.0",
+  "info": {
+    "title": "AgentLedger.Samples.RefundAgent | v1",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "HealthHandler"
+        ],
+        "operationId": "GetHealthAsync",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refunds": {
+      "post": {
+        "tags": [
+          "RefundsHandler"
+        ],
+        "operationId": "CreateRefundAsync",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRefundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundAcceptedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "RefundsHandler"
+        ],
+        "operationId": "ListRefundsAsync",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refunds/approvals": {
+      "get": {
+        "tags": [
+          "RefundsHandler"
+        ],
+        "operationId": "ListApprovalsAsync",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/refunds/summary": {
+      "get": {
+        "tags": [
+          "RefundsHandler"
+        ],
+        "operationId": "GetSummaryAsync",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundSummaryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refunds/me": {
+      "get": {
+        "tags": [
+          "RefundsHandler"
+        ],
+        "operationId": "GetCallerAsync",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallerResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refunds/{runId}": {
+      "get": {
+        "tags": [
+          "RefundsHandler"
+        ],
+        "operationId": "GetRefundAsync",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundRunResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
+    "/refunds/{runId}/approval": {
+      "post": {
+        "tags": [
+          "RefundsHandler"
+        ],
+        "operationId": "DecideRefundAsync",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideRefundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundAcceptedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Gone",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refunds/{runId}/settlement": {
+      "post": {
+        "tags": [
+          "RefundsHandler"
+        ],
+        "operationId": "SettlePaymentAsync",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettlePaymentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundAcceptedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApprovalItemResponse": {
+        "required": [
+          "runId",
+          "text",
+          "requestedBy",
+          "createdAt",
+          "request",
+          "waitUntil"
+        ],
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "The id of the run.",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string",
+            "description": "The refund request as it was written."
+          },
+          "requestedBy": {
+            "type": "string",
+            "description": "The name of the caller who asked for the refund."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "The time the request was accepted.",
+            "format": "date-time"
+          },
+          "request": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "What the approver is asked to approve."
+          },
+          "waitUntil": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The deadline of the approval.",
+            "format": "date-time"
+          }
+        },
+        "description": "A refund that waits for an approval."
+      },
+      "ApprovalListResponse": {
+        "required": [
+          "items"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalItemResponse"
+            }
+          }
+        },
+        "description": "The refunds that wait for an approval, newest first."
+      },
+      "CallerResponse": {
+        "required": [
+          "callerId",
+          "name",
+          "canApprove"
+        ],
+        "type": "object",
+        "properties": {
+          "callerId": {
+            "type": "string",
+            "description": "The `sub` of a user, or `client:` and the `client_id` of a machine caller."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the caller."
+          },
+          "canApprove": {
+            "type": "boolean",
+            "description": "Whether the caller may approve refunds and settle payments."
+          }
+        },
+        "description": "Who the caller is to the refund API."
+      },
+      "CreateRefundRequest": {
+        "required": [
+          "text"
+        ],
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "description": "A refund request as the customer wrote it, for example \"Please refund 40 EUR for order-1001, the parcel arrived damaged.\""
+      },
+      "DecideRefundRequest": {
+        "required": [
+          "approved"
+        ],
+        "type": "object",
+        "properties": {
+          "approved": {
+            "type": "boolean"
+          },
+          "comment": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "description": "The decision of an approver on a refund that waits for an approval; the approver is the caller."
+      },
+      "HealthResponse": {
+        "required": [
+          "status",
+          "checkedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Always `Healthy` while the host answers."
+          },
+          "checkedAt": {
+            "type": "string",
+            "description": "The time the check ran.",
+            "format": "date-time"
+          }
+        },
+        "description": "The status of the sample host."
+      },
+      "HttpValidationProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "detail": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "instance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "RefundAcceptedResponse": {
+        "required": [
+          "runId"
+        ],
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "description": "The run of a refund that was accepted; the background resumer executes it."
+      },
+      "RefundListItemResponse": {
+        "required": [
+          "runId",
+          "text",
+          "status",
+          "requestedBy",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "The id of the run.",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string",
+            "description": "The refund request as it was written."
+          },
+          "status": {
+            "description": "The status of the run.",
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "requestedBy": {
+            "type": "string",
+            "description": "The name of the caller who asked for the refund."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "The time the request was accepted.",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "The time the run last changed state.",
+            "format": "date-time"
+          }
+        },
+        "description": "One refund in a list."
+      },
+      "RefundListResponse": {
+        "required": [
+          "items"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefundListItemResponse"
+            }
+          }
+        },
+        "description": "The refunds of the caller, newest first."
+      },
+      "RefundOutcome": {
+        "enum": [
+          "Refunded",
+          "NotRefunded"
+        ],
+        "description": "Whether a completed refund was paid."
+      },
+      "RefundResultResponse": {
+        "required": [
+          "outcome",
+          "orderId",
+          "amount",
+          "chargeId",
+          "explanation"
+        ],
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "description": "Whether the refund was paid.",
+            "$ref": "#/components/schemas/RefundOutcome"
+          },
+          "orderId": {
+            "type": "string",
+            "description": "The order, as the model read it."
+          },
+          "amount": {
+            "type": "number",
+            "description": "The amount in EUR, as the model read it.",
+            "format": "double"
+          },
+          "chargeId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The charge of a refund that was paid."
+          },
+          "explanation": {
+            "type": "string",
+            "description": "Why the refund was not paid, or who approved it."
+          }
+        },
+        "description": "How a completed refund ended."
+      },
+      "RefundRunResponse": {
+        "required": [
+          "runId",
+          "status",
+          "text",
+          "requestedBy",
+          "createdAt",
+          "updatedAt",
+          "result",
+          "error",
+          "waitUntil",
+          "steps"
+        ],
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "The id of the run.",
+            "format": "uuid"
+          },
+          "status": {
+            "description": "The status of the run, for example `Running`, `Waiting` or `Completed`.",
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "text": {
+            "type": "string",
+            "description": "The refund request as it was written."
+          },
+          "requestedBy": {
+            "type": "string",
+            "description": "The name of the caller who asked for the refund."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "The time the request was accepted.",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "The time the run last changed state.",
+            "format": "date-time"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "description": "The outcome of a completed run.",
+                "$ref": "#/components/schemas/RefundResultResponse"
+              }
+            ]
+          },
+          "error": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The error type of a run that failed or whose payment outcome is unknown; the message stays in the journal, because it can hold details of the payment API."
+          },
+          "waitUntil": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The deadline of the approval a waiting run needs.",
+            "format": "date-time"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefundStepResponse"
+            },
+            "description": "The steps of the run, in their order."
+          }
+        },
+        "description": "The state of a refund run and its steps."
+      },
+      "RefundStepResponse": {
+        "required": [
+          "sequence",
+          "name",
+          "status",
+          "request",
+          "waitUntil",
+          "startedAt",
+          "completedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "description": "The position of the step in the run, starting at 0.",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name of the step."
+          },
+          "status": {
+            "description": "The status of the step, for example `Completed` or `Waiting`.",
+            "$ref": "#/components/schemas/StepStatus"
+          },
+          "request": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "What an approval step asks a person to approve."
+          },
+          "waitUntil": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The deadline of an approval step.",
+            "format": "date-time"
+          },
+          "startedAt": {
+            "type": "string",
+            "description": "The time the step started.",
+            "format": "date-time"
+          },
+          "completedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "The time the step completed, failed or got its outcome.",
+            "format": "date-time"
+          }
+        },
+        "description": "One step of a refund run, as the journal holds it."
+      },
+      "RefundSummaryResponse": {
+        "required": [
+          "total",
+          "running",
+          "waiting",
+          "completed",
+          "failed",
+          "outcomeUnknown",
+          "expired",
+          "sampleSize"
+        ],
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "description": "The refunds counted.",
+            "format": "int32"
+          },
+          "running": {
+            "type": "integer",
+            "description": "The refunds that are running.",
+            "format": "int32"
+          },
+          "waiting": {
+            "type": "integer",
+            "description": "The refunds that wait for an approval.",
+            "format": "int32"
+          },
+          "completed": {
+            "type": "integer",
+            "description": "The refunds that completed, paid or not.",
+            "format": "int32"
+          },
+          "failed": {
+            "type": "integer",
+            "description": "The refunds that failed.",
+            "format": "int32"
+          },
+          "outcomeUnknown": {
+            "type": "integer",
+            "description": "The refunds whose payment outcome is unknown.",
+            "format": "int32"
+          },
+          "expired": {
+            "type": "integer",
+            "description": "The refunds whose approval expired.",
+            "format": "int32"
+          },
+          "sampleSize": {
+            "type": "integer",
+            "description": "The most refunds counted: only the newest ones are read.",
+            "format": "int32"
+          }
+        },
+        "description": "How many of the newest refunds are in each status; it holds no personal data, so any caller\nwith the scope of the API may read it."
+      },
+      "RunStatus": {
+        "enum": [
+          "Running",
+          "Completed",
+          "Failed",
+          "OutcomeUnknown",
+          "Waiting",
+          "Expired"
+        ],
+        "description": "The state of a workflow run in the journal."
+      },
+      "SettlePaymentRequest": {
+        "required": [
+          "tookEffect"
+        ],
+        "type": "object",
+        "properties": {
+          "tookEffect": {
+            "type": "boolean"
+          },
+          "chargeId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "description": "What an approver found at the payment provider about a payment whose outcome stayed unknown: the\ncharge it made, or the reason it made none. The approver is the caller."
+      },
+      "StepStatus": {
+        "enum": [
+          "Started",
+          "Completed",
+          "Failed",
+          "OutcomeUnknown",
+          "Waiting",
+          "Expired"
+        ],
+        "description": "The state of a step in the journal."
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "HealthHandler"
+    },
+    {
+      "name": "RefundsHandler"
+    }
+  ]
+}

@@ -7,8 +7,17 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <!-- Every build writes the OpenAPI document of the API into the React app of the portal, which
+         generates its types from it; CI fails when the committed file differs. The build starts the
+         host for that, without its database and its hosted services (see Startup). -->
+    <OpenApiDocumentsDirectory>$(MSBuildProjectDirectory)/../AgentLedger.Samples.Portal/ClientApp/openapi</OpenApiDocumentsDirectory>
+    <OpenApiGenerateDocumentsOptions>--file-name refund-agent</OpenApiGenerateDocumentsOptions>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
     <!-- Only to replace 10.0.2, which JwtBearer brings through Microsoft.IdentityModel.Tokens and
          which has a known vulnerability (GHSA-jhxf-6qff-p2jg). It can go once IdentityModel asks for
          a fixed version. -->
@@ -24,6 +33,11 @@
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
     <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+    <!-- Writes the OpenAPI document during the build. -->
+    <PackageReference Include="Microsoft.Extensions.ApiDescription.Server" Version="11.0.1">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
     <!-- Only the dotnet-ef tool uses it, to create the migrations of the refund requests. -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1">
       <PrivateAssets>all</PrivateAssets>
