@@ -1,6 +1,13 @@
 # Changelog
 
 ## vNext
+- Breaking: moves the libraries, the samples, the tests and the build to .NET 11. A host on .NET 10 cannot install the packages any more and stays on 0.1.0. ([#37](https://github.com/panoskoni/agentledger/issues/37))
+  - .NET 10 and .NET 11 reach their end of support on the same day, 14 November 2028.
+  - The packages keep their dependencies: `Microsoft.Extensions.AI.Abstractions` 10.11.1, `Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.4 and `Polly.Core` 8.9.1, so a host on .NET 11 may use EF Core 10 or 11. The packages with the abstractions of logging, dependency injection and hosting are gone from the list, because .NET 11 contains them.
+  - A database created by 0.1.0 needs no migration, and its unfinished runs continue.
+  - The build needs the .NET SDK 11.0.101. The samples use ASP.NET Core 11.0.1, EF Core 11.0.1, Npgsql 11.0.0 and Microsoft.Extensions.AI 11.1.0, and their images are based on Ubuntu 26.04, because .NET 11 has no images on 24.04.
+  - The refund agent references `Microsoft.Bcl.Cryptography` 11.0.1, which replaces a version with a known vulnerability (GHSA-jhxf-6qff-p2jg).
+  - Packing records the dropped `net10.0` as deliberate and still compares the public API of each package with 0.1.0, across the two frameworks.
 - Adds a guide for coding agents. ([#24](https://github.com/panoskoni/agentledger/issues/24))
   - `AGENTS.md` lists the commands to build, test, check the React app and run the crash demo, the rules of the library that a change must keep, and the conventions of code, tests, documentation, commits and pull requests.
   - It names the decisions an agent brings to the owner instead of making, the rules for sign-ins and secrets, and the pitfalls that already cost time once, such as a semicolon that breaks a Mermaid diagram.
