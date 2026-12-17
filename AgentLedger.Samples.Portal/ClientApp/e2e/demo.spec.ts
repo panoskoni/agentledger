@@ -1,7 +1,7 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
-// The walkthrough of the portal: Alice files two refunds, Bob approves the big one, and Alice sees
-// it completed. The demo users sign in at the identity provider with the credentials of the
+// The walkthrough of the portal: Alice files three refunds, Bob approves the big one and settles
+// the one whose payment is unknown, and Alice sees both completed. The demo users sign in at the identity provider with the credentials of the
 // environment, so none are kept in the repository.
 
 interface DemoUser {
@@ -50,13 +50,40 @@ async function fileRefund(page: Page, example: RegExp): Promise<string> {
   return runId;
 }
 
+const paymentsUrl = process.env.PAYMENTS_URL ?? 'http://localhost:8081';
+
+// What Bob does at the payment provider: he looks the charge up by the key the portal shows him. The
+// payment API of the demo refuses the lookups of this order for a minute after the charge.
+async function findCharge(request: APIRequestContext, idempotencyKey: string): Promise<string> {
+  let chargeId = '';
+  await expect
+    .poll(
+      async () => {
+        const response = await request.get(`${paymentsUrl}/charges`, {
+          params: { idempotencyKey },
+        });
+        if (response.ok()) {
+          const charges = (await response.json()) as { chargeId: string }[];
+          chargeId = charges[0]?.chargeId ?? '';
+        }
+
+        return chargeId;
+      },
+      { timeout: 90_000 },
+    )
+    .not.toBe('');
+
+  return chargeId;
+}
+
 function runStatus(page: Page, label: string) {
   return page.getByRole('status').filter({ hasText: label });
 }
 
-test('Alice files two refunds, Bob approves the big one, Alice sees it completed', async ({
+test('Alice files three refunds, Bob approves one and settles one, Alice sees them completed', async ({
   page,
   browser,
+  request,
 }, testInfo) => {
   // Alice files order-1001, which is refunded at once.
   await signIn(page, demoUser('ALICE'));
@@ -68,7 +95,11 @@ test('Alice files two refunds, Bob approves the big one, Alice sees it completed
   const bigRefund = await fileRefund(page, /order-1003/);
   await expect(runStatus(page, 'Waiting for approval')).toBeVisible({ timeout: 60_000 });
 
-  // Bob signs in in a browser of his own and approves it.
+  // Alice files order-1004, whose payment gets no answer and cannot be checked either.
+  const unknownRefund = await fileRefund(page, /order-1004/);
+  await expect(runStatus(page, 'Outcome unknown')).toBeVisible({ timeout: 60_000 });
+
+  // Bob signs in in a browser of his own and approves the big one.
   const bobContext = await browser.newContext({
     baseURL: testInfo.project.use.baseURL,
     viewport: testInfo.project.use.viewport,
@@ -83,9 +114,25 @@ test('Alice files two refunds, Bob approves the big one, Alice sees it completed
   await card.getByRole('textbox', { name: 'Comment (optional)' }).fill('The jacket came back.');
   await card.getByRole('button', { name: 'Approve' }).click();
   await expect(bobPage.getByText('The refund was approved.')).toBeVisible();
+
+  // Bob looks the lost charge up at the payment API and settles the payment with it.
+  const unknownCard = bobPage
+    .getByRole('article')
+    .filter({ has: bobPage.locator(`a[href="/refunds/${unknownRefund}"]`) });
+  const chargeId = await findCharge(request, `${unknownRefund}:pay-refund`);
+  await unknownCard.getByRole('radio', { name: 'I found the charge' }).check();
+  await unknownCard.getByRole('textbox', { name: 'Charge id' }).fill(chargeId);
+  await unknownCard.getByRole('button', { name: 'Settle payment' }).click();
+  await expect(bobPage.getByText(/^The payment was settled\./)).toBeVisible();
   await bobContext.close();
 
-  // Alice's details page polls while the refund waits, so it turns completed by itself.
+  // Alice's details page asks every 30 seconds while the payment is unknown, so it turns completed
+  // by itself, with the charge Bob found.
+  await expect(runStatus(page, 'Completed')).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByText(chargeId)).toBeVisible();
+
+  // The approved refund completed as well.
+  await page.goto(`/refunds/${bigRefund}`);
   await expect(runStatus(page, 'Completed')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText(/Approved by/)).toBeVisible();
 });

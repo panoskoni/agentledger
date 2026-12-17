@@ -6,13 +6,13 @@ header with every call to `/bff` and `/api`.
 
 ## Pages
 
-| Path              | What it shows                                                                                             |
-| ----------------- | --------------------------------------------------------------------------------------------------------- |
-| `/`               | What AgentLedger does, the public counts of the latest refunds and the sign-in.                           |
-| `/refunds`        | The refunds of the signed-in user and the form to file a new one, with the three demo orders as examples. |
-| `/refunds/:runId` | The status, result and steps of one refund; it polls every 2 seconds while the run is running or waiting. |
-| `/approvals`      | The refunds that wait for an approval, for approvers only.                                                |
-| `/signed-in`      | The end of a sign-in in a new tab, which sends the user back to the tab with their form.                  |
+| Path              | What it shows                                                                                                                                        |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`               | What AgentLedger does, the public counts of the latest refunds and the sign-in.                                                                      |
+| `/refunds`        | The refunds of the signed-in user and the form to file a new one, with the four demo orders as examples.                                             |
+| `/refunds/:runId` | The status, result and steps of one refund; it polls every 2 seconds while the run is running or waiting, and every 30 while its payment is unknown. |
+| `/approvals`      | The refunds that wait for an approval and the unknown payments to settle, for approvers only.                                                        |
+| `/signed-in`      | The end of a sign-in in a new tab, which sends the user back to the tab with their form.                                                             |
 
 ## Scripts
 
@@ -53,8 +53,8 @@ away: `RequireSession` shows a banner with a sign-in in a new tab instead. Use t
 ## Walkthrough
 
 `e2e/demo.spec.ts` drives the live system with Playwright and records a video: Alice files the
-refunds of order-1001 and order-1003, Bob approves the second one, and Alice sees it completed.
-It is not part of `check`. Start the system, then:
+refunds of order-1001, order-1003 and order-1004, Bob approves the second one and settles the
+payment of the third, and Alice sees both completed. It is not part of `check`. Start the system, then:
 
 ```powershell
 npx playwright install chromium
@@ -63,5 +63,5 @@ $env:DEMO_USER_BOB = '...'; $env:DEMO_PASSWORD_BOB = '...'
 npm run e2e
 ```
 
-`PORTAL_URL` (default `http://localhost:8082`) and `DEMO_SLOW_MO` (milliseconds, default 400)
-change the target and the pace. The videos land in `test-results`.
+`PORTAL_URL` (default `http://localhost:8082`), `PAYMENTS_URL` (default `http://localhost:8081`)
+and `DEMO_SLOW_MO` (milliseconds, default 400) change the targets and the pace. The videos land in `test-results`.
