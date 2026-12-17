@@ -16,7 +16,7 @@ How to install AgentLedger, write workflows and tools, and run the refund agent 
 - [Local development](#local-development)
 
 ## Installation
-The packages are files of each [GitHub release](https://github.com/panoskoni/agentledger/releases) from version 0.1.0 on; they are not on nuget.org. A release candidate such as `0.1.0-rc.1` is a prerelease. The 0.x versions are previews: the API can change between minor versions.
+The packages are files of each [GitHub release](https://github.com/panoskoni/agentledger/releases) from version 0.1.0 on; they are not on nuget.org. A release candidate such as `0.1.0-rc.1` is a prerelease. The 0.x versions are previews: the API can change between minor versions. Version 0.1.0 targets .NET 10; later versions need .NET 11.
 
 Download the `.nupkg` files of a release into a folder next to the solution, from the release page or with the GitHub CLI:
 
@@ -55,6 +55,8 @@ dotnet add package AgentLedger.EntityFrameworkCore --version 0.1.0
 ```
 
 `AgentLedger.Hosting` brings `AgentLedger.Core` and `AgentLedger.Common`; a project that only implements tools or a store references `AgentLedger.Common` alone.
+
+`AgentLedger.EntityFrameworkCore` brings EF Core 11 with `Npgsql.EntityFrameworkCore.PostgreSQL` 11.0.0. A host that still uses EF Core 10 moves to EF Core 11 with it.
 
 ## Runs and resumes
 A workflow is a class whose side effects run in named steps:

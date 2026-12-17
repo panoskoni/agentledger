@@ -25,7 +25,7 @@ foreach ($project in Get-ChildItem -Directory -Filter "*Tests") {
     continue
   }
 
-  $assembly = Join-Path $project.FullName "bin/$Configuration/net10.0/$($project.Name).dll"
+  $assembly = Join-Path $project.FullName "bin/$Configuration/net11.0/$($project.Name).dll"
   $resultsDirectory = Join-Path $PSScriptRoot "TestResults/$($project.Name)"
 
   Write-Host "Running $($project.Name)."

@@ -3,7 +3,7 @@
 [![CI](https://github.com/panoskoni/agentledger/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/panoskoni/agentledger/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/panoskoni/agentledger?include_prereleases&label=release)](https://github.com/panoskoni/agentledger/releases)
 
-AgentLedger is durable execution for .NET AI agents. It journals every model call and tool call of a run, so a run cut off by a crash or a deployment resumes where it stopped instead of starting again. A side effect that is not safe to repeat, such as paying a refund, is never made twice; where the tool can check whether its call took effect, it happens exactly once. The library targets .NET 10.
+AgentLedger is durable execution for .NET AI agents. It journals every model call and tool call of a run, so a run cut off by a crash or a deployment resumes where it stopped instead of starting again. A side effect that is not safe to repeat, such as paying a refund, is never made twice; where the tool can check whether its call took effect, it happens exactly once. The library targets .NET 11; release 0.1.0 targets .NET 10.
 
 - **Resume on any host:** the journal lives in PostgreSQL, and leases with fencing tokens make sure two hosts never execute the same run.
 - **Tool safety:** a tool is safe to retry, never retried, or checkable: after an interrupted call, the engine asks a checkable tool whether the call took effect instead of calling it again.

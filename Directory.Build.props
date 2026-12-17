@@ -1,7 +1,7 @@
 <Project>
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- On for the library, because package users rely on the null annotations. Guard
@@ -42,6 +42,11 @@
     <AgentLedgerApiBaseline>0.1.0</AgentLedgerApiBaseline>
     <_AgentLedgerBaselinePackage>$(MSBuildThisFileDirectory)artifacts/baseline/$(MSBuildProjectName).$(AgentLedgerApiBaseline).nupkg</_AgentLedgerBaselinePackage>
     <PackageValidationBaselinePath Condition="Exists('$(_AgentLedgerBaselinePackage)')">$(_AgentLedgerBaselinePackage)</PackageValidationBaselinePath>
+    <!-- The package check and CompareApiAcrossFrameworks in Directory.Build.targets share the file, and
+         each would call the entries of the other unnecessary. Only while 0.1.0 is the baseline: with a
+         later one the SDK compares alone again, and reports the entries that are no longer needed. -->
+    <ApiCompatPermitUnnecessarySuppressions Condition="'$(AgentLedgerApiBaseline)' == '0.1.0'">true</ApiCompatPermitUnnecessarySuppressions>
+    <ApiCompatPreserveUnnecessarySuppressions Condition="'$(AgentLedgerApiBaseline)' == '0.1.0'">true</ApiCompatPreserveUnnecessarySuppressions>
   </PropertyGroup>
 
   <!-- Paths in the packages are normalised on CI only, because locally the debugger needs the real

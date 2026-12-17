@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Http.Json;
 using AgentLedger.Samples.RefundAgent.Models;
 
 namespace AgentLedger.Samples.RefundAgent.Tests.Fixtures;

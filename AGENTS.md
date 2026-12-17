@@ -39,7 +39,7 @@ dotnet build AgentLedger.slnx
 ```
 
 ```powershell
-dotnet AgentLedger.Core.Tests/bin/Debug/net10.0/AgentLedger.Core.Tests.dll --filter-method "*ShouldRunEveryStepExactlyOnce"
+dotnet AgentLedger.Core.Tests/bin/Debug/net11.0/AgentLedger.Core.Tests.dll --filter-method "*ShouldRunEveryStepExactlyOnce"
 ```
 
 ```powershell
