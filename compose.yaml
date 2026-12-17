@@ -27,7 +27,7 @@ services:
       retries: 30
 
   dashboard:
-    image: mcr.microsoft.com/aspire/dashboard:17.0.0
+    image: mcr.microsoft.com/aspire/dashboard:17.0.1
     environment:
       # No login, because the port is bound to the loopback interface, so only this machine reaches it.
       ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
