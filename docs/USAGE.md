@@ -16,7 +16,7 @@ How to install AgentLedger, write workflows and tools, and run the refund agent 
 - [Local development](#local-development)
 
 ## Installation
-The packages are files of each [GitHub release](https://github.com/panoskoni/agentledger/releases) from version 0.1.0 on; they are not on nuget.org. A release candidate such as `0.1.0-rc.1` is a prerelease. The 0.x versions are previews: the API can change between minor versions.
+The packages are files of each [GitHub release](https://github.com/panoskoni/agentledger/releases) from version 0.1.0 on; they are not on nuget.org. A release candidate such as `0.1.0-rc.1` is a prerelease. The 0.x versions are previews: the API can change between minor versions. Version 0.1.0 targets .NET 10; later versions need .NET 11.
 
 Download the `.nupkg` files of a release into a folder next to the solution, from the release page or with the GitHub CLI:
 
