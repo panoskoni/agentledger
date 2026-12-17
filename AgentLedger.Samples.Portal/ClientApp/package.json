@@ -16,8 +16,10 @@
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
     "formatCheck": "prettier --check .",
+    "generateApi": "openapi-typescript openapi/refund-agent.json --output src/api/generated/refundAgent.ts --root-types --root-types-no-schema-prefix",
+    "checkApi": "npm run generateApi -- --check",
     "test": "vitest run",
-    "check": "npm run typecheck && npm run test && npm run lint && npm run formatCheck && npm run build",
+    "check": "npm run checkApi && npm run typecheck && npm run test && npm run lint && npm run formatCheck && npm run build",
     "e2e": "playwright test"
   },
   "dependencies": {
@@ -50,10 +52,16 @@
     "globals": "17.15.0",
     "jsdom": "31.0.1",
     "msw": "3.0.9",
+    "openapi-typescript": "7.13.0",
     "prettier": "3.10.2",
     "typescript": "6.0.3",
     "typescript-eslint": "8.75.0",
     "vite": "8.4.1",
     "vitest": "5.1.2"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
   }
 }

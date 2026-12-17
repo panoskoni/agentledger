@@ -5,6 +5,6 @@ namespace AgentLedger.Samples.FakePayments.Constants;
 /// </summary>
 internal static class RouteNames
 {
-    public const string Charges = "charges";
-    public const string Health = "health";
+    public const string Charges = "/charges";
+    public const string Health = "/health";
 }

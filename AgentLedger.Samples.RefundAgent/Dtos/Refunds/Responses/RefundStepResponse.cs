@@ -1,3 +1,5 @@
+using AgentLedger.Common.Models;
+
 namespace AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
 
 /// <summary>
@@ -13,7 +15,7 @@ namespace AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
 internal sealed record RefundStepResponse(
     int Sequence,
     string Name,
-    string Status,
+    StepStatus Status,
     string? Request,
     DateTimeOffset? WaitUntil,
     DateTimeOffset StartedAt,

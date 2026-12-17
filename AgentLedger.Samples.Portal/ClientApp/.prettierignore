@@ -3,3 +3,6 @@ dist/
 test-results/
 playwright-report/
 package-lock.json
+# Written by the build of the refund agent and by npm run generateApi.
+openapi/
+src/api/generated/

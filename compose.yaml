@@ -9,6 +9,18 @@
 # - dashboard: the traces, metrics and logs of the agent and the payment API, on http://localhost:18888.
 name: agentledger
 
+# How often the three hosts are checked. Their images are chiseled, without a shell or curl, so each
+# host checks itself: started with --check-health, it asks the running one for /health and ends.
+x-host-healthcheck: &host-healthcheck
+  # Every check starts a .NET process for about half a second, so a host that runs is asked rarely.
+  interval: 10s
+  timeout: 5s
+  retries: 3
+  # Migrations and a slow machine included; until then a failed check does not count, and the services
+  # that wait for this one start within a second of its first answer.
+  start_period: 30s
+  start_interval: 1s
+
 services:
   postgres:
     image: postgres:18.7-alpine
@@ -41,9 +53,15 @@ services:
     environment:
       # The charge of the crash demo is always answered on time, so the agent crashes after the answer.
       FakePayments__OnTimeOrders__0: order-1002
+      # The charge of this order gets no answer in time, and its lookups fail for a minute, so the agent
+      # cannot tell whether it paid and an approver settles the payment in the portal.
+      FakePayments__UnansweredOrders__0: order-1004
       OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
     ports:
       - "127.0.0.1:8081:8080"
+    healthcheck:
+      <<: *host-healthcheck
+      test: ["CMD", "dotnet", "AgentLedger.Samples.FakePayments.dll", "--check-health"]
 
   refund-agent:
     build:
@@ -53,7 +71,7 @@ services:
       postgres:
         condition: service_healthy
       fake-payments:
-        condition: service_started
+        condition: service_healthy
     environment:
       ConnectionStrings__AgentLedger: Host=postgres;Database=agentledger;Username=agentledger;Password=agentledger-demo
       Payments__BaseUrl: http://fake-payments:8080
@@ -64,6 +82,9 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
     ports:
       - "127.0.0.1:8080:8080"
+    healthcheck:
+      <<: *host-healthcheck
+      test: ["CMD", "dotnet", "AgentLedger.Samples.RefundAgent.dll", "--check-health"]
     # Not restarted on its own: the crash demo starts it again by hand, so the restart is visible.
     restart: "no"
 
@@ -75,13 +96,16 @@ services:
       postgres:
         condition: service_healthy
       refund-agent:
-        condition: service_started
+        condition: service_healthy
     environment:
       ConnectionStrings__Portal: Host=postgres;Database=agentledger;Username=agentledger;Password=agentledger-demo
       Portal__RefundAgentUrl: http://refund-agent:8080
     ports:
       # The demo IdentityServer sends the browser back to http://localhost:8082/signin-oidc.
       - "127.0.0.1:8082:8080"
+    healthcheck:
+      <<: *host-healthcheck
+      test: ["CMD", "dotnet", "AgentLedger.Samples.Portal.dll", "--check-health"]
 
 volumes:
   postgres-data:

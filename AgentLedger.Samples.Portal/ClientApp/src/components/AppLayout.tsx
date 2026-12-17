@@ -17,12 +17,15 @@ import { NavLink, Outlet, Link as RouterLink, useLocation } from 'react-router';
 
 import { signIn, signOut } from '../api/bffClient';
 import type { Session } from '../api/types';
-import { useCaller, useSession } from '../hooks/queries';
+import { useCaller } from '../hooks/queries';
+import { useSession } from '../hooks/session';
+import { SignInAgain } from './SignInAgain';
 
 /** The frame of every page: the app bar with the navigation and the user menu, and the content. */
 export function AppLayout() {
   const session = useSession();
-  const user = session.data ?? null;
+  // The navigation stays when a session ends, like the page under it.
+  const user = session.data?.user ?? null;
   const caller = useCaller(user !== null);
   const canApprove = caller.data?.canApprove ?? false;
   const mainRef = useRef<HTMLElement>(null);
@@ -77,14 +80,16 @@ export function AppLayout() {
           )}
           <Box sx={{ flexGrow: 1 }} />
           {/* An unreadable sign-in state still offers the sign-in, rather than an empty corner. */}
-          {user ? (
-            <UserMenu user={user} />
-          ) : (
-            !session.isPending && (
-              <Button variant="contained" onClick={() => signIn('/refunds')}>
-                Sign in
-              </Button>
-            )
+          {user &&
+            (session.data?.signedIn ? (
+              <UserMenu user={user} />
+            ) : (
+              <SignInAgain variant="contained" />
+            ))}
+          {!user && !session.isPending && (
+            <Button variant="contained" onClick={() => signIn('/refunds')}>
+              Sign in
+            </Button>
           )}
         </Toolbar>
       </AppBar>

@@ -1,3 +1,5 @@
+using AgentLedger.Common.Models;
+
 namespace AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
 
 /// <summary>
@@ -12,7 +14,7 @@ namespace AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
 internal sealed record RefundListItemResponse(
     Guid RunId,
     string Text,
-    string Status,
+    RunStatus Status,
     string RequestedBy,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);

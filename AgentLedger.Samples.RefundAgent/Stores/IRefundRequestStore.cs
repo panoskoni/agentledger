@@ -31,4 +31,14 @@ internal interface IRefundRequestStore
     /// Returns up to <paramref name="limit"/> requests of every owner, newest first.
     /// </summary>
     Task<IReadOnlyList<RefundRequestRecord>> ListRecentAsync(int limit, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns up to <paramref name="limit"/> requests of every owner that come after
+    /// <paramref name="last"/> in the order of <see cref="ListRecentAsync"/>: the next page of the list.
+    /// </summary>
+    /// <remarks>
+    /// The page starts after a request and not after a number of them, so requests that arrive between
+    /// two pages neither repeat one nor skip one.
+    /// </remarks>
+    Task<IReadOnlyList<RefundRequestRecord>> ListOlderAsync(RefundRequestRecord last, int limit, CancellationToken cancellationToken = default);
 }

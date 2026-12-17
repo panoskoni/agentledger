@@ -1,7 +1,7 @@
 namespace AgentLedger.Samples.FakePayments.Options;
 
 /// <summary>
-/// How often the fake payment API answers too late, and how late.
+/// How often the fake payment API answers too late, how late, and for which orders it stays silent.
 /// </summary>
 public sealed class FakePaymentsOptions
 {
@@ -26,4 +26,20 @@ public sealed class FakePaymentsOptions
     /// crash demo, so the agent always gets the answer it crashes after.
     /// </summary>
     public string[] OnTimeOrders { get; init; } = [];
+
+    /// <summary>
+    /// Orders whose charges are always answered late and cannot be looked up during
+    /// <see cref="LookupOutage"/>, also when <see cref="OnTimeOrders"/> names them. The payment of such
+    /// an order took effect, and the refund agent cannot find that out, so its outcome stays unknown
+    /// until a person settles it. The compose file names <c>order-1004</c>.
+    /// </summary>
+    public string[] UnansweredOrders { get; init; } = [];
+
+    /// <summary>
+    /// How long after a charge of <see cref="UnansweredOrders"/> every lookup that would return it is
+    /// answered with 503. 60 seconds by default.
+    /// </summary>
+    // The refund agent gives up after about 10 seconds, 5 for the charge and the rest for its checks,
+    // so a minute leaves room for a slow machine and is over soon enough for whoever settles it.
+    public TimeSpan LookupOutage { get; init; } = TimeSpan.FromSeconds(60);
 }

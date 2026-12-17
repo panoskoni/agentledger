@@ -8,6 +8,8 @@ const defaultHandlers = [
   http.get('/bff/user', () => HttpResponse.json(aliceClaims)),
   http.get('/api/summary', () => HttpResponse.json(summary)),
   http.get('/api/refunds/me', () => HttpResponse.json(alice)),
+  // Read next to the approvals by every approver, so only the tests about it set one up.
+  http.get('/api/refunds/settlements', () => HttpResponse.json({ items: [] })),
   http.get('/api/refunds', () => HttpResponse.json({ items: [waitingRefund, completedRefund] })),
 ];
 

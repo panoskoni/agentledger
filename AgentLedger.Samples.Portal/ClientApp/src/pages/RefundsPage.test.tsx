@@ -87,7 +87,6 @@ describe('RefundsPage', () => {
   it('RefundsPage_GivenAnExpiredSessionWhenSending_ShouldKeepTheTextAndOfferTheSignIn', async () => {
     // Arrange
     const assign = vi.spyOn(browser, 'assign').mockImplementation(() => undefined);
-    vi.spyOn(browser, 'currentPath').mockReturnValue('/refunds');
     server.use(http.post('/api/refunds', () => new HttpResponse(null, { status: 401 })));
     const { user } = renderAt('/refunds');
     const text = 'Please refund 25 EUR for order-1004, it never arrived.';
@@ -97,11 +96,14 @@ describe('RefundsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Send request' }));
 
     // Assert
-    const alert = await screen.findByRole('alert');
+    const form = screen.getByRole('region', { name: 'New refund request' });
+    const alert = await within(form).findByRole('alert');
     expect(alert).toHaveTextContent('Your session has ended. Sign in again to continue.');
     expect(assign).not.toHaveBeenCalled();
     expect(screen.getByRole('textbox', { name: /Your request/ })).toHaveValue(text);
-    await user.click(within(alert).getByRole('button', { name: 'Sign in' }));
-    expect(assign).toHaveBeenCalledWith('/bff/login?returnUrl=%2Frefunds');
+    expect(within(alert).getByRole('link', { name: 'Sign in (new tab)' })).toHaveAttribute(
+      'target',
+      '_blank',
+    );
   });
 });

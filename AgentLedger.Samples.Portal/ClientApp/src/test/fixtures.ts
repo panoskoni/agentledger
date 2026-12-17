@@ -5,6 +5,7 @@ import type {
   RefundListItem,
   RefundRun,
   RefundSummary,
+  SettlementItem,
 } from '../api/types';
 
 export const aliceClaims: Claim[] = [
@@ -12,6 +13,13 @@ export const aliceClaims: Claim[] = [
   { type: 'name', value: 'Alice Smith' },
   { type: 'email', value: 'AliceSmith@example.com' },
   { type: 'bff:logout_url', value: '/bff/logout?sid=session-1' },
+];
+
+export const bobClaims: Claim[] = [
+  { type: 'sub', value: '2' },
+  { type: 'name', value: 'Bob Smith' },
+  { type: 'email', value: 'BobSmith@example.com' },
+  { type: 'bff:logout_url', value: '/bff/logout?sid=session-2' },
 ];
 
 export const alice: Caller = { callerId: '1', name: 'Alice Smith', canApprove: false };
@@ -54,11 +62,16 @@ export function runningRun(runId: string): RefundRun {
     requestedBy: 'Alice Smith',
     createdAt: '2026-12-03T09:00:00Z',
     updatedAt: '2026-12-03T09:00:01Z',
+    result: null,
+    error: null,
+    waitUntil: null,
     steps: [
       {
         sequence: 1,
         name: 'read-request',
         status: 'Completed',
+        request: null,
+        waitUntil: null,
         startedAt: '2026-12-03T09:00:00Z',
         completedAt: '2026-12-03T09:00:01Z',
       },
@@ -84,6 +97,8 @@ export function completedRun(runId: string): RefundRun {
         sequence: 2,
         name: 'pay-refund',
         status: 'Completed',
+        request: null,
+        waitUntil: null,
         startedAt: '2026-12-03T09:00:02Z',
         completedAt: '2026-12-03T09:00:04Z',
       },
@@ -99,3 +114,23 @@ export const approval: ApprovalItem = {
   request: 'Refund 450 EUR for order-1003.',
   waitUntil: '2026-12-04T10:00:00Z',
 };
+
+const unknownRunId = '0193a1b2-0000-7000-8000-000000000004';
+
+export const unknownPayment: SettlementItem = {
+  runId: unknownRunId,
+  text: 'Please refund 80 EUR for order-1004, the lamp never arrived.',
+  requestedBy: 'Alice Smith',
+  createdAt: '2026-12-03T11:00:00Z',
+  approvedRequest: null,
+  idempotencyKey: `${unknownRunId}:pay-refund`,
+  unknownSince: '2026-12-03T11:00:10Z',
+};
+
+export function unknownRun(runId: string): RefundRun {
+  return {
+    ...runningRun(runId),
+    status: 'OutcomeUnknown',
+    error: 'AgentLedger.Common.Exceptions.ToolOutcomeUnknownException',
+  };
+}

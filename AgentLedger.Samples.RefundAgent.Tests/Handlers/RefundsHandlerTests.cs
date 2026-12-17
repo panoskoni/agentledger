@@ -1,17 +1,22 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AgentLedger.Common.Abstractions;
+using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
 using AgentLedger.Samples.RefundAgent.Constants;
 using AgentLedger.Samples.RefundAgent.Dtos.Refunds.Requests;
 using AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
+using AgentLedger.Samples.RefundAgent.Handlers;
 using AgentLedger.Samples.RefundAgent.Models;
+using AgentLedger.Samples.RefundAgent.Options;
 using AgentLedger.Samples.RefundAgent.Services;
 using AgentLedger.Samples.RefundAgent.Stores;
 using AgentLedger.Samples.RefundAgent.Tests.Fixtures;
 using AgentLedger.Samples.RefundAgent.Tools;
 using AgentLedger.Samples.RefundAgent.Workflows;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentLedger.Samples.RefundAgent.Tests.Handlers;
@@ -25,6 +30,12 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
     private const string LargeRefundText = "Please refund 450 EUR for order-1003, the jacket does not fit.";
 
     private static readonly Guid s_unknownRunId = new("0193a5f0-0000-7000-8000-000000000001");
+
+    // Refuses the number of an enum, so every test that reads a status also proves it is a name.
+    private static readonly JsonSerializerOptions s_jsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+    };
 
     private readonly RefundAgentFactory _factory = new();
 
@@ -55,9 +66,9 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         await _factory.ResumeAsync(accepted.RunId);
         var refund = await GetAsync<RefundRunResponse>(client, $"/refunds/{accepted.RunId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Completed));
+        refund.Status.ShouldBe(RunStatus.Completed);
         refund.RequestedBy.ShouldBe("client:refund-importer");
-        refund.Result.ShouldNotBeNull().Outcome.ShouldBe("Refunded");
+        refund.Result.ShouldNotBeNull().Outcome.ShouldBe(RefundOutcome.Refunded);
     }
 
     // A refund without a text cannot be read by the model, so it is refused before a run starts.
@@ -131,6 +142,7 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         (await _factory.Services.GetRequiredService<IWorkflowRunner>().GetRunAsync(record.RunId, TestToken)).ShouldBeNull();
         (await GetAsync<RefundListResponse>(alice, "/refunds")).Items.ShouldBeEmpty();
         (await GetAsync<ApprovalListResponse>(bob, "/refunds/approvals")).Items.ShouldBeEmpty();
+        (await GetAsync<SettlementListResponse>(bob, "/refunds/settlements")).Items.ShouldBeEmpty();
         (await alice.GetAsync($"/refunds/{record.RunId}", TestToken)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
     }
 
@@ -216,6 +228,39 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 
+    // Anybody can get a token for this audience and scope from the public demo server, through another
+    // of its clients. The token is genuine, so the answer is 403; it must not open the API, whoever
+    // it names.
+    [Fact]
+    public async Task ListRefundsAsync_GivenATokenOfAnUnknownClient_ShouldReturnForbidden()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice with { ClientId = "some-other-client" });
+        var machine = _factory.CreateClient(TestCaller.Client("some-other-client"));
+
+        // Act
+        var ofAUser = await alice.GetAsync("/refunds", TestToken);
+        var ofAMachine = await machine.GetAsync("/refunds", TestToken);
+
+        // Assert
+        ofAUser.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        ofAMachine.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    // A token that does not say which client asked for it cannot be one of the known ones.
+    [Fact]
+    public async Task ListRefundsAsync_GivenATokenWithoutAClient_ShouldReturnForbidden()
+    {
+        // Arrange
+        var client = _factory.CreateClient(TestTokens.Alice with { ClientId = null });
+
+        // Act
+        var response = await client.GetAsync("/refunds", TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
     // The list is the page of one customer; the refunds of another customer must never appear in it.
     [Fact]
     public async Task ListRefundsAsync_GivenRefundsOfTwoUsers_ShouldListOnlyTheCallersOwnNewestFirst()
@@ -237,7 +282,7 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         list.Items.Select(item => item.RunId).ShouldBe([secondRunId, firstRunId]);
         var newest = list.Items[0];
         newest.Text.ShouldBe(LargeRefundText);
-        newest.Status.ShouldBe(nameof(RunStatus.Waiting));
+        newest.Status.ShouldBe(RunStatus.Waiting);
         newest.RequestedBy.ShouldBe(TestTokens.Alice.Name);
         newest.CreatedAt.ShouldBe(_factory.TimeProvider.GetUtcNow());
     }
@@ -337,7 +382,7 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         // Assert
         refund.RunId.ShouldBe(runId);
-        refund.Status.ShouldBe(nameof(RunStatus.Waiting));
+        refund.Status.ShouldBe(RunStatus.Waiting);
         refund.RequestedBy.ShouldBe(TestTokens.Alice.Name);
         refund.WaitUntil.ShouldBe(_factory.TimeProvider.GetUtcNow().AddDays(1));
     }
@@ -370,6 +415,30 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         approval.GetProperty("request").GetString().ShouldNotBeNull().ShouldContain("order-1003");
     }
 
+    // The answer has a type of its own, so the API can change without the output in the journal, which
+    // a run of an earlier version left behind. Both hold the outcome as the same text.
+    [Fact]
+    public async Task GetRefundAsync_GivenAPaidRefund_ShouldNameTheOutcomeAsTheJournalDoes()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        var runId = await CreateRefundAsync(alice, SmallRefundText);
+        var run = await _factory.ResumeAsync(runId);
+
+        // Act
+        var body = await alice.GetStringAsync($"/refunds/{runId}", TestToken);
+
+        // Assert
+        using var answer = JsonDocument.Parse(body);
+        answer.RootElement.GetProperty("status").GetString().ShouldBe("Completed");
+        var result = answer.RootElement.GetProperty("result");
+        result.EnumerateObject().Select(property => property.Name).ShouldBe(["outcome", "orderId", "amount", "chargeId", "explanation"]);
+        result.GetProperty("outcome").GetString().ShouldBe("Refunded");
+
+        using var output = JsonDocument.Parse(run.OutputJson.ShouldNotBeNull());
+        output.RootElement.GetProperty("Outcome").GetString().ShouldBe("Refunded");
+    }
+
     // The message of an error can hold details of the payment API, so the run shows only its type.
     [Fact]
     public async Task GetRefundAsync_GivenAFailedRun_ShouldReturnTheErrorTypeWithoutTheMessage()
@@ -385,8 +454,8 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         // Assert
         var body = await response.Content.ReadAsStringAsync(TestToken);
-        var refund = JsonSerializer.Deserialize<RefundRunResponse>(body, JsonSerializerOptions.Web).ShouldNotBeNull();
-        refund.Status.ShouldBe(nameof(RunStatus.Failed));
+        var refund = JsonSerializer.Deserialize<RefundRunResponse>(body, s_jsonOptions).ShouldNotBeNull();
+        refund.Status.ShouldBe(RunStatus.Failed);
         refund.Error.ShouldBe(typeof(ToolRejectedException).FullName);
         body.ShouldNotContain("refused the charge");
     }
@@ -483,6 +552,164 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
     #endregion
 
+    #region ListSettlementsAsync
+
+    // The list is how an approver learns that a payment needs them: it must name the refund, the key
+    // that finds the charge at the provider, and since when nobody knows. A refund that is paid or
+    // waits needs no settlement.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenAnApprover_ShouldListOnlyTheUnknownPayments()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        await _factory.ResumeAsync(await CreateRefundAsync(alice, SmallRefundText));
+        await _factory.ResumeAsync(await CreateRefundAsync(alice, LargeRefundText));
+        var createdAt = _factory.TimeProvider.GetUtcNow();
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        var item = list.Items.ShouldHaveSingleItem();
+        item.ShouldBe(new SettlementItemResponse(
+            runId,
+            SmallRefundText,
+            TestTokens.Alice.Name,
+            createdAt,
+            ApprovedRequest: null,
+            IdempotencyKey: $"{runId}:pay-refund",
+            item.UnknownSince));
+        item.UnknownSince.ShouldBeGreaterThan(createdAt);
+        _factory.Payments.Charges.Count(charge => charge.IdempotencyKey == item.IdempotencyKey).ShouldBe(1);
+    }
+
+    // The request is free text; what an approver approved holds the amount that was paid.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenARefundThatWasApproved_ShouldShowWhatWasApproved()
+    {
+        // Arrange
+        var runId = await CreateRefundAsync(_factory.CreateClient(TestTokens.Alice), LargeRefundText);
+        await _factory.ResumeAsync(runId);
+        var bob = _factory.CreateClient(TestTokens.Bob);
+        (await bob.PostAsJsonAsync($"/refunds/{runId}/approval", new DecideRefundRequest(Approved: true), TestToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        _factory.Payments.Unavailable = true;
+        await _factory.ResumeWhileTheClockRunsAsync(runId);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        list.Items.ShouldHaveSingleItem().ApprovedRequest.ShouldNotBeNull().ShouldStartWith("Refund 450 EUR of order order-1003");
+    }
+
+    // An approver may not settle their own refund, so listing it would only lead to a refusal.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenARefundOfTheApprover_ShouldLeaveItOut()
+    {
+        // Arrange
+        var bob = _factory.CreateClient(TestTokens.Bob);
+        await CreateRefundWithAnUnknownPaymentAsync(bob);
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        list.Items.ShouldHaveSingleItem().RunId.ShouldBe(runId);
+    }
+
+    // An unknown payment has no deadline, so newer refunds must never push it out of the list; the
+    // approvals and the summary read only the newest 200 requests.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenAnUnknownPaymentBehindManyNewerRefunds_ShouldStillListIt()
+    {
+        // Arrange
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        for (var i = 0; i < RefundsHandler.SettlementPageSize; i++)
+        {
+            await CreateRefundAsync(alice, SmallRefundText);
+        }
+
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        list.Items.ShouldHaveSingleItem().RunId.ShouldBe(runId);
+    }
+
+    // The limit ends the read of the requests, so it must give the newest unknown payments.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenALimit_ShouldReturnTheNewestUpToIt()
+    {
+        // Arrange
+        await CreateRefundWithAnUnknownPaymentAsync();
+        var newest = await CreateRefundWithAnUnknownPaymentAsync();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements?limit=1");
+
+        // Assert
+        list.Items.ShouldHaveSingleItem().RunId.ShouldBe(newest);
+    }
+
+    // A settled payment needs nobody any more; left in the list, it would be settled a second time.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenAPaymentThatWasSettled_ShouldLeaveItOut()
+    {
+        // Arrange
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var charge = _factory.Payments.Charges.ShouldHaveSingleItem();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+        (await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: true, charge.ChargeId), TestToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        list.Items.ShouldBeEmpty();
+    }
+
+    // The list shows the refunds of everybody, so neither a customer nor a machine may read it.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenACallerWhoIsNotAnApprover_ShouldReturnForbidden()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        var machine = _factory.CreateClient(TestTokens.Machine);
+
+        // Act
+        var toAlice = await alice.GetAsync("/refunds/settlements", TestToken);
+        var toMachine = await machine.GetAsync("/refunds/settlements", TestToken);
+
+        // Assert
+        toAlice.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        toMachine.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    // A limit out of range is a mistake of the caller, not an empty list.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(RefundsHandler.MaxLimit + 1)]
+    public async Task ListSettlementsAsync_GivenALimitOutOfRange_ShouldReturnBadRequest(int limit)
+    {
+        // Arrange
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.GetAsync($"/refunds/settlements?limit={limit}", TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    #endregion
+
     #region DecideRefundAsync
 
     // A customer must not approve their own refund.
@@ -520,7 +747,7 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         var refund = await GetAsync<RefundRunResponse>(alice, $"/refunds/{runId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Completed));
+        refund.Status.ShouldBe(RunStatus.Completed);
         refund.Result.ShouldNotBeNull().Explanation.ShouldBe($"Approved by {TestTokens.Bob.Name}.");
         _factory.Payments.Charges.ShouldHaveSingleItem().Amount.ShouldBe(450m);
     }
@@ -592,6 +819,27 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.Waiting);
     }
 
+    // Where the provider gives a machine its client id as the subject, the entry looks like that of a
+    // user. The start of the host refuses it, so the test puts it in afterwards: the token has to be
+    // enough to refuse the machine.
+    [Fact]
+    public async Task DecideRefundAsync_GivenAMachineNamedAsApproverByItsSubject_ShouldReturnForbidden()
+    {
+        // Arrange
+        await using var factory = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddSingleton(new RefundOptions { Approvers = [TestTokens.Bob.Id, "refund-importer"] })));
+        var machine = factory.CreateClient();
+        machine.DefaultRequestHeaders.Authorization = new("Bearer", TestTokens.Create(new TestCaller("refund-importer", "Refund importer", "refund-importer")));
+
+        // Act
+        var response = await machine.PostAsJsonAsync($"/refunds/{s_unknownRunId}/approval", new DecideRefundRequest(Approved: true, Comment: null), TestToken);
+        var caller = await GetAsync<CallerResponse>(machine, "/refunds/me");
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        caller.ShouldBe(new CallerResponse("client:refund-importer", "Refund importer", CanApprove: false));
+    }
+
     // The comment goes into the journal, so its size is capped like the text of a refund.
     [Fact]
     public async Task DecideRefundAsync_GivenACommentLongerThanTheCap_ShouldReturnBadRequestAndLeaveTheRunWaiting()
@@ -603,6 +851,24 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         // Act
         var response = await bob.PostAsJsonAsync($"/refunds/{runId}/approval", new DecideRefundRequest(Approved: true, Comment: new string('a', FieldLengths.ApproverNote + 1)), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.Waiting);
+    }
+
+    // A body that leaves the decision out is not finished. Read as a no, it would end the refund for
+    // good, under the name of an approver who said no such thing.
+    [Fact]
+    public async Task DecideRefundAsync_GivenABodyWithoutTheDecision_ShouldReturnBadRequestAndLeaveTheRunWaiting()
+    {
+        // Arrange
+        var runId = await CreateRefundAsync(_factory.CreateClient(TestTokens.Alice), LargeRefundText);
+        await _factory.ResumeAsync(runId);
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{runId}/approval", new { Comment = "Fine." }, TestToken);
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
@@ -626,9 +892,9 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         var refund = await GetAsync<RefundRunResponse>(alice, $"/refunds/{runId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Completed));
+        refund.Status.ShouldBe(RunStatus.Completed);
         var result = refund.Result.ShouldNotBeNull();
-        result.Outcome.ShouldBe("NotRefunded");
+        result.Outcome.ShouldBe(RefundOutcome.NotRefunded);
         result.Explanation.ShouldBe($"Rejected by {TestTokens.Bob.Name}.");
         _factory.Payments.Charges.ShouldBeEmpty();
     }
@@ -667,6 +933,8 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestToken);
+        problem.GetProperty("errorCode").GetString().ShouldBe(ErrorCodes.OutcomeNotUnknown);
     }
 
     // Settling says whether money moved, so an approver may not say it about their own refund.
@@ -776,18 +1044,20 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         var refund = await GetAsync<RefundRunResponse>(_factory.CreateClient(TestTokens.Alice), $"/refunds/{runId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Completed));
+        refund.Status.ShouldBe(RunStatus.Completed);
         var result = refund.Result.ShouldNotBeNull();
-        result.Outcome.ShouldBe("Refunded");
+        result.Outcome.ShouldBe(RefundOutcome.Refunded);
         result.ChargeId.ShouldBe(charge.ChargeId);
         _factory.Payments.Charges.ShouldHaveSingleItem();
     }
 
-    // The approver found no charge; the run must end as failed instead of paying on its own.
+    // The approver found no charge and neither does the host; the run must end as failed instead of
+    // paying on its own.
     [Fact]
     public async Task SettlePaymentAsync_GivenThatThePaymentDidNotTakeEffect_ShouldFailTheRun()
     {
         // Arrange
+        _factory.Payments.LosesCharges = true;
         var runId = await CreateRefundWithAnUnknownPaymentAsync();
         var bob = _factory.CreateClient(TestTokens.Bob);
 
@@ -798,9 +1068,112 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         var refund = await GetAsync<RefundRunResponse>(_factory.CreateClient(TestTokens.Alice), $"/refunds/{runId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Failed));
-        refund.Steps.Single(step => step.Name == PayRefundTool.ToolName).Status.ShouldBe(nameof(StepStatus.Failed));
-        _factory.Payments.Charges.ShouldHaveSingleItem();
+        refund.Status.ShouldBe(RunStatus.Failed);
+        refund.Steps.Single(step => step.Name == PayRefundTool.ToolName).Status.ShouldBe(StepStatus.Failed);
+        _factory.Payments.Charges.ShouldBeEmpty();
+        var journal = _factory.Services.GetRequiredService<IJournalStore>();
+        (await journal.GetStepsAsync(runId, TestToken)).Single(step => step.Name == PayRefundTool.ToolName)
+            .Error.ShouldNotBeNull().Message.ShouldBe("Bob Smith settled that the call did not take effect: The provider lists no charge.");
+    }
+
+    // An approver who looked in the wrong place must not end a refund as failed when the money moved:
+    // that cannot be corrected, and the customer would ask for the same refund again.
+    [Fact]
+    public async Task SettlePaymentAsync_GivenNoChargeAlthoughThePaymentApiListsOne_ShouldReturnConflictWithTheCharge()
+    {
+        // Arrange
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var charge = _factory.Payments.Charges.ShouldHaveSingleItem();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: false, Reason: "The provider lists no charge."), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestToken);
+        problem.GetProperty("chargeId").GetString().ShouldBe(charge.ChargeId);
+        problem.GetProperty("detail").GetString().ShouldNotBeNull().ShouldContain(charge.ChargeId);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.OutcomeUnknown);
+    }
+
+    // A silent payment API proves nothing. The refund must stay unknown, so it can still be settled
+    // with its charge once the API answers.
+    [Fact]
+    public async Task SettlePaymentAsync_GivenNoChargeWhileThePaymentApiIsSilent_ShouldReturnBadGatewayAndStaySettleable()
+    {
+        // Arrange
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var charge = _factory.Payments.Charges.ShouldHaveSingleItem();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        _factory.Payments.Unavailable = true;
+        var whileSilent = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: false, Reason: "The provider lists no charge."), TestToken);
+        _factory.Payments.Unavailable = false;
+        var afterwards = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: true, charge.ChargeId), TestToken);
+
+        // Assert
+        whileSilent.StatusCode.ShouldBe(HttpStatusCode.BadGateway);
+        afterwards.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.Completed);
+    }
+
+    // The owner of a refund is stored before its run, so a request can be left without one. There is no
+    // payment to settle then, and the host must say so instead of failing.
+    [Fact]
+    public async Task SettlePaymentAsync_GivenARefundWhoseRunWasNeverStored_ShouldReturnNotFound()
+    {
+        // Arrange
+        _factory.Journal.BeforeNextCreation(() => throw new TimeoutException("The database did not answer."));
+        await _factory.CreateClient(TestTokens.Alice).PostAsJsonAsync("/refunds", new CreateRefundRequest(SmallRefundText), TestToken);
+        var record = (await _factory.Services.GetRequiredService<IRefundRequestStore>().ListRecentAsync(limit: 10, TestToken)).ShouldHaveSingleItem();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{record.RunId}/settlement", new SettlePaymentRequest(TookEffect: false, Reason: "The provider lists no charge."), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestToken);
+        problem.GetProperty("errorCode").GetString().ShouldBe(ErrorCodes.RunNotFound);
+    }
+
+    // The reason is all that later explains why a refund was not paid, so the host must not make one up.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task SettlePaymentAsync_GivenNoChargeWithoutAReason_ShouldReturnBadRequest(string? reason)
+    {
+        // Arrange
+        _factory.Payments.LosesCharges = true;
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: false, Reason: reason), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.OutcomeUnknown);
+    }
+
+    // A body that leaves the answer out is not finished. Read as "no charge was made", it would end the
+    // refund as failed, which cannot be taken back, and the payment API has no charge to object with.
+    [Fact]
+    public async Task SettlePaymentAsync_GivenABodyWithoutTheAnswer_ShouldReturnBadRequestAndStaySettleable()
+    {
+        // Arrange
+        _factory.Payments.LosesCharges = true;
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new { Reason = "Still looking." }, TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.OutcomeUnknown);
     }
 
     // A payment API that fails is not a mistake of the approver; it must be named as such, not
@@ -937,10 +1310,10 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
     }
 
     // The payment API charges and then fails, and fails the checks as well, so the payment of a
-    // refund of Alice stays unknown; the API answers again afterwards.
-    private async Task<Guid> CreateRefundWithAnUnknownPaymentAsync()
+    // refund stays unknown, a refund of Alice by default; the API answers again afterwards.
+    private async Task<Guid> CreateRefundWithAnUnknownPaymentAsync(HttpClient? client = null)
     {
-        var runId = await CreateRefundAsync(_factory.CreateClient(TestTokens.Alice), SmallRefundText);
+        var runId = await CreateRefundAsync(client ?? _factory.CreateClient(TestTokens.Alice), SmallRefundText);
         _factory.Payments.Unavailable = true;
         (await _factory.ResumeWhileTheClockRunsAsync(runId)).Status.ShouldBe(RunStatus.OutcomeUnknown);
         _factory.Payments.Unavailable = false;
@@ -954,6 +1327,6 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         var response = await client.GetAsync(path, TestToken);
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        return (await response.Content.ReadFromJsonAsync<T>(TestToken)).ShouldNotBeNull();
+        return (await response.Content.ReadFromJsonAsync<T>(s_jsonOptions, TestToken)).ShouldNotBeNull();
     }
 }

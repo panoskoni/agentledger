@@ -36,7 +36,7 @@ export function stepStatusLook(status: string): StatusLook {
   return lookUp(stepStatuses, status);
 }
 
-/** A run that can still change, so the details page keeps polling it. */
+/** A run that goes on by itself or after an approval, so the details page follows it closely. */
 export function isActive(status: RunStatus): boolean {
   return status === 'Running' || status === 'Waiting';
 }

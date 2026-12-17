@@ -27,6 +27,15 @@ public sealed class PayRefundTool(PaymentsClient payments, CrashDemo crashDemo) 
     // milliseconds when it answers on time, and its late answers come after 15.
     public ToolPolicy Policy { get; } = new(ToolSafety.Checkable, new RetryBudget(MaxAttempts: 1, AttemptTimeout: TimeSpan.FromSeconds(5), BaseDelay: TimeSpan.Zero));
 
+    /// <summary>
+    /// The idempotency key the library sends the payment of a run with: the run and the step, which
+    /// has the name of the tool.
+    /// </summary>
+    public static string GetIdempotencyKey(Guid runId)
+    {
+        return $"{runId}:{ToolName}";
+    }
+
     public async Task<PaymentReceipt> InvokeAsync(RefundPayment input, ToolCall call, CancellationToken cancellationToken = default)
     {
         var receipt = await payments.ChargeAsync(input, call.IdempotencyKey, cancellationToken);

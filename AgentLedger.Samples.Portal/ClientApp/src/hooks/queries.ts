@@ -8,27 +8,35 @@ import {
   getSummary,
   listApprovals,
   listRefunds,
+  listSettlements,
+  settlePayment,
 } from '../api/refunds';
-import { getSession } from '../api/session';
-import type { ApprovalDecision, RefundRun } from '../api/types';
+import type { ApprovalDecision, PaymentSettlement, RefundRun } from '../api/types';
 import { isActive } from '../utils/status';
+import { confirmSession } from './session';
 
 /** How often the details page asks again while a run is still moving. */
 export const pollIntervalMs = 2000;
 
+/**
+ * How often it asks while the outcome of the payment is unknown. Such a refund has no deadline and
+ * waits for a person who looks the charge up, so a page left open asks rarely.
+ */
+export const unknownOutcomePollIntervalMs = 30_000;
+
 const queryKeys = {
-  session: ['session'] as const,
   caller: ['caller'] as const,
   summary: ['summary'] as const,
   refunds: ['refunds'] as const,
   refund: (runId: string) => ['refunds', runId] as const,
   approvals: ['approvals'] as const,
+  settlements: ['settlements'] as const,
 };
 
 /**
- * Polls a run while it runs or waits; a finished run does not change any more. A failed poll
- * stops the polling, since the data of the last success would keep it going for ever; a refetch
- * that succeeds again starts it anew.
+ * Polls a run while it runs or waits, and slowly while its payment is unknown; a finished run does
+ * not change any more. A failed poll stops the polling, since the data of the last success would
+ * keep it going for ever; a refetch that succeeds again starts it anew.
  */
 function refetchWhileActive(query: Query<RefundRun>): number | false {
   if (query.state.status === 'error') {
@@ -36,12 +44,11 @@ function refetchWhileActive(query: Query<RefundRun>): number | false {
   }
 
   const run = query.state.data;
-  return run && isActive(run.status) ? pollIntervalMs : false;
-}
+  if (run?.status === 'OutcomeUnknown') {
+    return unknownOutcomePollIntervalMs;
+  }
 
-/** The BFF session; `null` when nobody is signed in. */
-export function useSession() {
-  return useQuery({ queryKey: queryKeys.session, queryFn: getSession, staleTime: 60_000 });
+  return run && isActive(run.status) ? pollIntervalMs : false;
 }
 
 /** The caller as the refund agent sees it, read only once someone is signed in. */
@@ -51,7 +58,12 @@ export function useCaller(enabled: boolean) {
 
 /** The public counts of the landing page. */
 export function useSummary() {
-  return useQuery({ queryKey: queryKeys.summary, queryFn: getSummary });
+  return useQuery({
+    queryKey: queryKeys.summary,
+    queryFn: getSummary,
+    // It needs no session, so a 401 of the agent says nothing about the one of the user.
+    meta: { anonymous: true },
+  });
 }
 
 /** The refunds of the signed-in user. */
@@ -73,11 +85,19 @@ export function useApprovals(enabled: boolean) {
   return useQuery({ queryKey: queryKeys.approvals, queryFn: () => listApprovals(), enabled });
 }
 
+/** The refunds whose payment is unknown; only approvers may read them. */
+export function useSettlements(enabled: boolean) {
+  return useQuery({ queryKey: queryKeys.settlements, queryFn: () => listSettlements(), enabled });
+}
+
 /** Files a refund request and refreshes the list. */
 export function useCreateRefund() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: createRefund,
+    mutationFn: async (text: string) => {
+      await confirmSession(queryClient);
+      return createRefund(text);
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.refunds }),
   });
 }
@@ -86,12 +106,31 @@ export function useCreateRefund() {
 export function useDecideApproval() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ runId, decision }: { runId: string; decision: ApprovalDecision }) =>
-      decideApproval(runId, decision),
+    mutationFn: async ({ runId, decision }: { runId: string; decision: ApprovalDecision }) => {
+      await confirmSession(queryClient);
+      return decideApproval(runId, decision);
+    },
     onSuccess: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.approvals }),
         queryClient.invalidateQueries({ queryKey: queryKeys.refunds }),
+      ]),
+  });
+}
+
+/** Settles an unknown payment and refreshes what it changes. */
+export function useSettlePayment() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ runId, settlement }: { runId: string; settlement: PaymentSettlement }) => {
+      await confirmSession(queryClient);
+      return settlePayment(runId, settlement);
+    },
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.settlements }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.refunds }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.summary }),
       ]),
   });
 }

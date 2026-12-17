@@ -19,6 +19,10 @@ internal static class AuthenticationExtensions
     public static IServiceCollection AddSampleAuthentication(this IServiceCollection services, IConfiguration configuration)
     {
         var options = configuration.GetSection(ApiAuthenticationOptions.SectionName).Get<ApiAuthenticationOptions>() ?? new ApiAuthenticationOptions();
+        if (options.AllowedClients.Length == 0 || options.AllowedClients.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new InvalidOperationException($"{ApiAuthenticationOptions.SectionName}:{nameof(options.AllowedClients)} must name the clients whose access tokens the API accepts, with no empty entry.");
+        }
 
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(jwt =>
@@ -38,7 +42,9 @@ internal static class AuthenticationExtensions
         services.AddAuthorizationBuilder()
             .AddPolicy(PolicyNames.RefundsApi, policy => policy
                 .RequireAuthenticatedUser()
-                .RequireAssertion(context => context.User.HasScope(Scopes.Api) && Caller.FromUser(context.User) is not null))
+                .RequireAssertion(context => context.User.HasScope(Scopes.Api)
+                    && context.User.IsIssuedToAny(options.AllowedClients)
+                    && Caller.FromUser(context.User) is not null))
             .AddPolicy(PolicyNames.Approver, policy => policy
                 .RequireAuthenticatedUser()
                 .AddRequirements(new ApproverRequirement()));

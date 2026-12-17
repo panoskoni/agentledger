@@ -1,9 +1,10 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
 import { browser } from '../api/bffClient';
-import { approval, bob } from '../test/fixtures';
+import type { ApprovalItem } from '../api/types';
+import { aliceClaims, approval, bob, bobClaims, unknownPayment } from '../test/fixtures';
 import { renderAt } from '../test/render';
 import { server } from '../test/server';
 
@@ -17,6 +18,10 @@ describe('ApprovalsPage', () => {
         listed = true;
         return HttpResponse.json({ items: [approval] });
       }),
+      http.get('/api/refunds/settlements', () => {
+        listed = true;
+        return HttpResponse.json({ items: [unknownPayment] });
+      }),
     );
 
     // Act
@@ -26,7 +31,7 @@ describe('ApprovalsPage', () => {
     expect(
       await screen.findByText('Only approvers can see the refunds that wait for an approval.'),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('article')).not.toBeInTheDocument();
     expect(listed).toBe(false);
   });
 
@@ -55,6 +60,44 @@ describe('ApprovalsPage', () => {
     expect(await screen.findByText('The refund was approved.')).toBeInTheDocument();
     expect(decision).toEqual({ approved: true, comment: 'Fine' });
     expect(await screen.findByText('No refund is waiting for an approval.')).toBeInTheDocument();
+  });
+
+  // The API allows an approval without a deadline; the card must not break or invent a date.
+  it('ApprovalsPage_GivenAnApprovalWithoutADeadline_ShouldShowTheQuestionAlone', async () => {
+    // Arrange
+    const open: ApprovalItem = { ...approval, waitUntil: null };
+    server.use(
+      http.get('/api/refunds/me', () => HttpResponse.json(bob)),
+      http.get('/api/refunds/approvals', () => HttpResponse.json({ items: [open] })),
+    );
+
+    // Act
+    renderAt('/approvals');
+
+    // Assert
+    const card = await screen.findByRole('article', { name: approval.text });
+    expect(within(card).getByText('Refund 450 EUR for order-1003.')).toBeInTheDocument();
+    expect(within(card).queryByText(/Decide by/)).not.toBeInTheDocument();
+  });
+
+  // The two lists are read apart; one that fails must not hide what waits in the other.
+  it('ApprovalsPage_GivenSettlementsThatFailToLoad_ShouldStillShowTheApprovals', async () => {
+    // Arrange
+    server.use(
+      http.get('/api/refunds/me', () => HttpResponse.json(bob)),
+      http.get('/api/refunds/approvals', () => HttpResponse.json({ items: [approval] })),
+      http.get('/api/refunds/settlements', () => new HttpResponse(null, { status: 500 })),
+    );
+
+    // Act
+    renderAt('/approvals');
+
+    // Assert
+    const settlements = await screen.findByRole('region', { name: 'Unknown payments' });
+    expect(
+      await within(settlements).findByRole('button', { name: 'Try again' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole('article', { name: approval.text })).toBeInTheDocument();
   });
 
   // A decision that came too late shows why it was refused, and the card stays for another look.
@@ -103,8 +146,36 @@ describe('ApprovalsPage', () => {
     // Assert
     const alert = await within(card).findByRole('alert');
     expect(alert).toHaveTextContent('Your session has ended. Sign in again to continue.');
-    expect(within(alert).getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    expect(within(alert).getByRole('link', { name: 'Sign in (new tab)' })).toBeInTheDocument();
     expect(assign).not.toHaveBeenCalled();
     expect(comment).toHaveValue('Checked with the customer');
+  });
+
+  // The cookie is that of whoever signed in last, so the approval of Bob would carry another name.
+  it('ApprovalsPage_GivenAnotherUserSignedInBeforeTheDecision_ShouldReloadInsteadOfSending', async () => {
+    // Arrange
+    const reload = vi.spyOn(browser, 'reload').mockImplementation(() => undefined);
+    let posted = false;
+    server.use(
+      http.get('/bff/user', () => HttpResponse.json(bobClaims)),
+      http.get('/api/refunds/me', () => HttpResponse.json(bob)),
+      http.get('/api/refunds/approvals', () => HttpResponse.json({ items: [approval] })),
+      http.post(`/api/refunds/${approval.runId}/approval`, () => {
+        posted = true;
+        return HttpResponse.json({ runId: approval.runId });
+      }),
+    );
+    const { user } = renderAt('/approvals');
+    const card = await screen.findByRole('article', { name: approval.text });
+    server.use(http.get('/bff/user', () => HttpResponse.json(aliceClaims)));
+
+    // Act
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+
+    // Assert
+    await waitFor(() => {
+      expect(reload).toHaveBeenCalledOnce();
+    });
+    expect(posted).toBe(false);
   });
 });

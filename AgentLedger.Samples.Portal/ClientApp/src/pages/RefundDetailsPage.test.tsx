@@ -2,8 +2,8 @@ import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { pollIntervalMs } from '../hooks/queries';
-import { completedRun, runningRun } from '../test/fixtures';
+import { pollIntervalMs, unknownOutcomePollIntervalMs } from '../hooks/queries';
+import { bob, completedRun, runningRun, unknownRun } from '../test/fixtures';
 import { renderAt } from '../test/render';
 import { server } from '../test/server';
 
@@ -112,6 +112,54 @@ describe('RefundDetailsPage', () => {
     expect(await screen.findByText('Refund 450 EUR for order-1003.')).toBeInTheDocument();
     expect(screen.getByText('Waiting for approval')).toBeInTheDocument();
     expect(screen.getByText('Approval deadline')).toBeInTheDocument();
+  });
+
+  // The refund waits for a person without a deadline: the page must still show the settlement, but a
+  // tab left open must not ask every 2 seconds for days.
+  it('RefundDetailsPage_GivenAnUnknownPayment_ShouldPollSlowlyUntilItIsSettled', async () => {
+    // Arrange
+    let calls = 0;
+    let settled = false;
+    server.use(
+      http.get(`/api/refunds/${runId}`, () => {
+        calls += 1;
+        return HttpResponse.json(settled ? completedRun(runId) : unknownRun(runId));
+      }),
+    );
+    renderAt(`/refunds/${runId}`);
+    expect(await screen.findByText('Outcome unknown')).toBeInTheDocument();
+
+    // Act
+    await vi.advanceTimersByTimeAsync(unknownOutcomePollIntervalMs - pollIntervalMs);
+    const callsBeforeTheInterval = calls;
+    settled = true;
+    await vi.advanceTimersByTimeAsync(pollIntervalMs);
+
+    // Assert
+    expect(await screen.findByText('Completed')).toBeInTheDocument();
+    expect(callsBeforeTheInterval).toBe(1);
+  });
+
+  // An approver who opens the refund from a link finds the way to settle it; its owner does not, as
+  // the agent would refuse them.
+  it('RefundDetailsPage_GivenAnUnknownPayment_ShouldLeadOnlyAnApproverToTheSettlement', async () => {
+    // Arrange
+    server.use(http.get(`/api/refunds/${runId}`, () => HttpResponse.json(unknownRun(runId))));
+
+    // Act
+    const owner = renderAt(`/refunds/${runId}`);
+    expect(await screen.findByText('Outcome unknown')).toBeInTheDocument();
+    const offeredToTheOwner = screen.queryByRole('link', { name: 'Settle in Approvals' });
+    owner.unmount();
+    server.use(http.get('/api/refunds/me', () => HttpResponse.json(bob)));
+    renderAt(`/refunds/${runId}`);
+
+    // Assert
+    expect(offeredToTheOwner).not.toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Settle in Approvals' })).toHaveAttribute(
+      'href',
+      '/approvals',
+    );
   });
 
   // The agent answers 404 for a run of someone else, and the page must not hint that it exists.

@@ -55,6 +55,22 @@ internal sealed class PostgreSqlRefundRequestStore(IDbContextFactory<RefundsDbCo
         return [.. entities.Select(ToRecord)];
     }
 
+    public async Task<IReadOnlyList<RefundRequestRecord>> ListOlderAsync(RefundRequestRecord last, int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(last);
+
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+
+        // The first condition alone bounds the read of the index on the time; the second one takes the
+        // requests of the same instant apart.
+        var older = context.Requests.AsNoTracking()
+            .Where(request => request.CreatedAt <= last.CreatedAt)
+            .Where(request => request.CreatedAt < last.CreatedAt || request.RunId < last.RunId);
+        var entities = await Newest(older, limit).ToListAsync(cancellationToken);
+
+        return [.. entities.Select(ToRecord)];
+    }
+
     // The run id breaks a tie of two requests made at the same time, so a page keeps its order.
     private static IQueryable<RefundRequestEntity> Newest(IQueryable<RefundRequestEntity> requests, int limit)
     {

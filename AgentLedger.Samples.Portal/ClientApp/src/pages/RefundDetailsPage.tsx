@@ -87,6 +87,16 @@ function RefundDetails({ run }: { run: RefundRun }) {
               This page updates by itself while the refund is running or waiting.
             </Typography>
           )}
+          {run.status === 'OutcomeUnknown' && (
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+              This page updates by itself within half a minute after the payment was settled.
+            </Typography>
+          )}
+          {run.status === 'OutcomeUnknown' && caller.data?.canApprove && (
+            <Button component={RouterLink} to="/approvals" variant="outlined" sx={{ mt: 2 }}>
+              Settle in Approvals
+            </Button>
+          )}
           {run.status === 'Waiting' && caller.data?.canApprove && (
             <Button component={RouterLink} to="/approvals" variant="outlined" sx={{ mt: 2 }}>
               Decide in Approvals

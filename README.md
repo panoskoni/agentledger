@@ -67,7 +67,7 @@ The Aspire dashboard on `http://localhost:18888` shows the resumed run: two step
 
 ![The resumed run of the crash demo in the Aspire dashboard: the payment step checks the charge instead of paying again](docs/images/crash-demo-trace.jpg)
 
-The same compose file runs the portal on `http://localhost:8082`: alice files refunds, and bob approves the large one. [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows both through it.
+The same compose file runs the portal on `http://localhost:8082`: alice files refunds, and bob approves the large one and settles a payment whose outcome is unknown. [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows both through it.
 
 ![Alice files two refunds; the large one waits for an approval](docs/images/portal-alice.gif)
 
@@ -76,10 +76,10 @@ The same compose file runs the portal on `http://localhost:8082`: alice files re
 ## What this demonstrates
 - **Leases and fencing tokens:** two hosts with their resumers on one PostgreSQL database execute every step of 20 runs exactly once, and a host takes over the run of a host that died once its lease expired ([TwoHostsTests.cs](AgentLedger.Core.IntegrationTests/Hosting/TwoHostsTests.cs)). A host whose lease was taken over can no longer write (`AppendStepAsync_GivenAnOldFencingToken_ShouldThrowLeaseLost` in [PostgreSqlJournalStoreTests.cs](AgentLedger.Core.IntegrationTests/Stores/PostgreSqlJournalStoreTests.cs)).
 - **Resume without repeating work:** a stop at the start of every step of a run still runs each step exactly once (`ResumeAsync_GivenAStopAtTheStartOfEachStep_ShouldRunEveryStepExactlyOnce` in [WorkflowRunnerTests.cs](AgentLedger.Core.Tests/Services/WorkflowRunnerTests.cs)).
-- **Checkable tools and the unknown outcome:** a tool that is not safe to repeat gets a started record before its call. After an interruption, a [checkable tool](AgentLedger.Common/Abstractions/ICheckableTool.cs) is checked, and an outcome that stays unknown stops the run for a person to settle ([WorkflowContext.cs](AgentLedger.Core/Services/WorkflowContext.cs)). A payment whose answer was lost is checked instead of charged again (`CallToolAsync_GivenAPaymentThatTimesOutAfterCharging_ShouldCheckInsteadOfChargingAgain` in [WorkflowContextTests.cs](AgentLedger.Core.Tests/Services/WorkflowContextTests.cs)).
+- **Checkable tools and the unknown outcome:** a tool that is not safe to repeat gets a started record before its call. After an interruption, a [checkable tool](AgentLedger.Common/Abstractions/ICheckableTool.cs) is checked, and an outcome that stays unknown stops the run for a person to settle ([WorkflowContext.cs](AgentLedger.Core/Services/WorkflowContext.cs)), which an approver does in the portal. A payment whose answer was lost is checked instead of charged again (`CallToolAsync_GivenAPaymentThatTimesOutAfterCharging_ShouldCheckInsteadOfChargingAgain` in [WorkflowContextTests.cs](AgentLedger.Core.Tests/Services/WorkflowContextTests.cs)).
 - **A journal that does not guess:** a recorded value that no longer matches its type stops the resume and leaves the run running, instead of going on with a default in its place (`StepAsync_GivenARenamedMemberOfARecordedResult_ShouldStopTheResumeUntilTheNameIsKept` in [WorkflowContextTests.cs](AgentLedger.Core.Tests/Services/WorkflowContextTests.cs)).
 - **OpenTelemetry for generative AI:** `invoke_workflow` and `execute_tool` spans with `gen_ai.*` attributes, and a resumed run that links to the trace that created it ([RunTelemetry.cs](AgentLedger.Core/Diagnostics/RunTelemetry.cs), [RunTelemetryTests.cs](AgentLedger.Core.Tests/Diagnostics/RunTelemetryTests.cs)).
-- **Sign-in behind a backend for frontend:** authorization code with PKCE, tokens in a server-side session, `X-CSRF: 1` on every call and a SameSite Strict cookie ([PortalBffExtensions.cs](AgentLedger.Samples.Portal/Extensions/PortalBffExtensions.cs)), and a Content Security Policy ([SecurityHeadersExtensions.cs](AgentLedger.Samples.Portal/Extensions/SecurityHeadersExtensions.cs)). The refund agent answers the refund of another user with 404, and an approver cannot decide their own refund ([RefundsHandlerTests.cs](AgentLedger.Samples.RefundAgent.Tests/Handlers/RefundsHandlerTests.cs)).
+- **Sign-in behind a backend for frontend:** authorization code with PKCE, tokens in a server-side session, `X-CSRF: 1` on every call and a SameSite Strict cookie ([PortalBffExtensions.cs](AgentLedger.Samples.Portal/Extensions/PortalBffExtensions.cs)), and a Content Security Policy ([SecurityHeadersExtensions.cs](AgentLedger.Samples.Portal/Extensions/SecurityHeadersExtensions.cs)). The refund agent answers the refund of another user with 404, accepts only tokens of the clients it knows, and lets no approver decide their own refund ([RefundsHandlerTests.cs](AgentLedger.Samples.RefundAgent.Tests/Handlers/RefundsHandlerTests.cs)). Tests run the portal through a complete sign-in and prove that nothing but the counts of the landing page is open ([RefundsHandlerTests.cs](AgentLedger.Samples.Portal.Tests/Handlers/RefundsHandlerTests.cs)).
 - **CI:** builds and tests on Linux and Windows, in Debug and Release, with warnings as errors in Debug and [banned symbols](BannedSymbols.txt); runs the crash demo as a job; checks the public API of the packages against release 0.1.0 ([ci.yml](.github/workflows/ci.yml)).
 - **Design decisions with the alternatives rejected:** [docs/DESIGN.md](docs/DESIGN.md) records each decision and why the other options lost.
 
@@ -168,11 +168,11 @@ Done:
 - [#17](https://github.com/panoskoni/agentledger/issues/17) A portal with sign-in over the refund workflows
 - [#19](https://github.com/panoskoni/agentledger/issues/19) Present the project to the people who evaluate it
 - [#20](https://github.com/panoskoni/agentledger/issues/20) Harden run creation, leases and the public API for release 0.2.0
+- [#21](https://github.com/panoskoni/agentledger/issues/21) Complete the portal: settle unknown payments, test the BFF, generate the API types
 - [#24](https://github.com/panoskoni/agentledger/issues/24) A guide for coding agents
 - [#37](https://github.com/panoskoni/agentledger/issues/37) Move the libraries, the samples and the tests to .NET 11
 
 Next:
-- [#21](https://github.com/panoskoni/agentledger/issues/21) Complete the portal: settle unknown payments, test the BFF, generate the API types
 - Publishing to nuget.org (postponed, see [docs/DESIGN.md](docs/DESIGN.md#18-tracing-the-refund-agent-sample-and-release-010) section 18)
 
 ## How this project is built

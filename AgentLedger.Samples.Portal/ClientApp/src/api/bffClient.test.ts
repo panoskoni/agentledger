@@ -126,11 +126,10 @@ describe('getSession', () => {
 });
 
 describe('listRefunds', () => {
-  // An expired session must not leave the user on a page that only shows errors.
-  it('listRefunds_GivenAnExpiredSession_ShouldSendTheUserToTheSignIn', async () => {
+  // A read runs in the background too, so leaving the page here would throw away an open form.
+  it('listRefunds_GivenAnExpiredSession_ShouldThrowWithoutLeavingThePage', async () => {
     // Arrange
     const assign = vi.spyOn(browser, 'assign').mockImplementation(() => undefined);
-    vi.spyOn(browser, 'currentPath').mockReturnValue('/refunds');
     server.use(http.get('/api/refunds', () => new HttpResponse(null, { status: 401 })));
 
     // Act
@@ -138,6 +137,6 @@ describe('listRefunds', () => {
 
     // Assert
     expect(error).toBeInstanceOf(UnauthorizedError);
-    expect(assign).toHaveBeenCalledWith('/bff/login?returnUrl=%2Frefunds');
+    expect(assign).not.toHaveBeenCalled();
   });
 });

@@ -21,7 +21,8 @@ COPY AgentLedger.Core/ AgentLedger.Core/
 COPY AgentLedger.Hosting/ AgentLedger.Hosting/
 COPY AgentLedger.EntityFrameworkCore/ AgentLedger.EntityFrameworkCore/
 COPY AgentLedger.Samples.RefundAgent/ AgentLedger.Samples.RefundAgent/
-RUN dotnet publish AgentLedger.Samples.RefundAgent/AgentLedger.Samples.RefundAgent.csproj --configuration Release --no-restore --output /app
+# The OpenAPI document is committed, and the React app it belongs to is not in this stage.
+RUN dotnet publish AgentLedger.Samples.RefundAgent/AgentLedger.Samples.RefundAgent.csproj --configuration Release --no-restore -p:OpenApiGenerateDocuments=false --output /app
 
 # Chiseled: no shell and no package manager, and a non-root user by default.
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled

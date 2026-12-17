@@ -24,6 +24,12 @@ cd agentledger
 dotnet build AgentLedger.slnx
 ```
 
+The build also writes the OpenAPI document of the refund agent, `AgentLedger.Samples.Portal/ClientApp/openapi/refund-agent.json`. When a change of the API changes it, write the types of the React app again and commit both files; CI fails when one of them is out of date:
+
+```powershell
+npm run generateApi --prefix AgentLedger.Samples.Portal/ClientApp
+```
+
 [docs/USAGE.md](docs/USAGE.md#local-development) shows how to run the samples and the portal from source.
 
 ## Projects
@@ -39,7 +45,9 @@ dotnet build AgentLedger.slnx
 | `AgentLedger.CommonTests` | Shared fakes and workflows for the tests; it contains no tests. |
 | `AgentLedger.Core.Tests` | Unit tests, the dependency rules between the projects and the error code checks. |
 | `AgentLedger.Core.IntegrationTests` | Tests against PostgreSQL in a container: the store, its leases, and two hosts that share one database. |
-| `AgentLedger.Samples.RefundAgent.Tests` | Tests of the refund agent's API with signed test tokens: who may read, list, approve and settle which refund. |
+| `AgentLedger.Samples.RefundAgent.Tests` | Tests of the refund agent's API with signed test tokens: which clients it accepts, and who may read, list, approve and settle which refund. |
+| `AgentLedger.Samples.FakePayments.Tests` | Tests of the payment API on a fake clock: charges that are recorded before a late answer, orders that are always answered on time, and the lookups. |
+| `AgentLedger.Samples.Portal.Tests` | Tests of the backend for frontend with a stubbed identity provider and refund agent: the sign-in, the tokens it forwards, the anti-forgery header and the security headers. |
 
 [docs/DESIGN.md](docs/DESIGN.md) explains why the projects are split this way and which alternatives were rejected.
 

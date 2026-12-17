@@ -38,6 +38,15 @@ internal sealed class InMemoryRefundRequestStore : IRefundRequestStore
         return Task.FromResult(Newest(_requests.Values, limit));
     }
 
+    public Task<IReadOnlyList<RefundRequestRecord>> ListOlderAsync(RefundRequestRecord last, int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(last);
+
+        var older = _requests.Values.Where(request => request.CreatedAt < last.CreatedAt || (request.CreatedAt == last.CreatedAt && request.RunId < last.RunId));
+
+        return Task.FromResult(Newest(older, limit));
+    }
+
     // The run id breaks a tie of two requests made at the same time, as in the PostgreSQL store.
     private static IReadOnlyList<RefundRequestRecord> Newest(IEnumerable<RefundRequestRecord> requests, int limit)
     {

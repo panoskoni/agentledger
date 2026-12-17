@@ -1,6 +1,23 @@
 # Changelog
 
 ## vNext
+- Lets approvers settle unknown payments in the portal, backs the security of the portal and the refund agent with tests, generates the API types of its app, keeps forms when a session ends, and checks the health of the sample hosts. ([#21](https://github.com/panoskoni/agentledger/issues/21))
+  - The approvals page lists the refunds whose payment is unknown, with the idempotency key to look up at the payment provider, and settles them with the charge that was found or the reason there is none. `GET /refunds/settlements` gives the list to approvers, without their own refunds and without the window of 200 requests that the approvals have.
+  - Breaking for callers of the sample: a settlement with `tookEffect: false` needs a `reason`, and the agent asks the payment API before it accepts one. It answers 409 with the `chargeId` when a charge exists and 502 when the API does not answer; before, the run ended as failed although money moved.
+  - Breaking for callers of the sample: a decision without `approved` and a settlement without `tookEffect` get a 400. The agent read both as false before, so an unfinished body rejected the refund or settled the payment as not made.
+  - The demo has `order-1004`, whose payment stays unknown: `FakePayments:UnansweredOrders` charges an order without an answer in time, and `FakePayments:LookupOutage` refuses its lookups for 60 seconds.
+  - The page of a refund asks every 30 seconds while its payment is unknown; it stopped asking before.
+  - Breaking for callers of the sample: the refund agent accepts only tokens of the clients in `Authentication:AllowedClients`, by default `interactive.confidential`. The token of another client gets a 403, and the agent does not start without a client in the list.
+  - Breaking for the configuration of the sample: `Refunds:Approvers` takes users only. The agent does not start when an entry is blank or names a machine, as `client:<client_id>` or as one of `Authentication:AllowedClients`, and refuses a machine at run time whatever the list says. A token whose subject is its client id counts as that of a machine.
+  - The portal forwards `/api/summary`, its only API route without a sign-in, for GET on the exact path only; another method or a path below it is a 404.
+  - `AgentLedger.Samples.Portal.Tests` runs the portal with a stubbed identity provider and refund agent, through a complete sign-in: the token and the header every forwarded call needs, the session cookie, the security headers, and the 404 of unknown `/api` and `/bff` paths.
+  - `AgentLedger.Samples.FakePayments.Tests` proves on a fake clock that the payment API records a charge before its late answer and keeps it when the caller gives up.
+  - The fake payment API is shaped like the other two hosts, and its 400 names the field that is missing instead of always the idempotency key.
+  - `compose.yaml` checks the health of the agent, the payment API and the portal, and starts a service once those it calls are healthy. The images have no shell, so each host checks itself with `--check-health`; the checks stay out of the traces.
+  - The build of the refund agent writes its OpenAPI document, and the React app generates its API types from it with openapi-typescript 7.13.0; CI fails when either file is out of date. The build opens no database, applies no migration and starts no hosted service, also with `ConnectionStrings__AgentLedger` set.
+  - The refund agent answers with the statuses and the outcome as enums by name, which leaves the JSON as it was, and does not read a number from a JSON string any more; no request holds one.
+  - A session that ends on an open page leaves the page and what was typed on it in place. A banner and the button in the app bar offer the sign-in in a new tab, and the page reloads when somebody else signed in. The app reads the session again before it sends a request or a decision.
+  - A page of the app that fails to render shows an error page with the navigation around it.
 - Breaking: moves the libraries, the samples, the tests and the build to .NET 11. A host on .NET 10 cannot install the packages any more and stays on 0.1.0. ([#37](https://github.com/panoskoni/agentledger/issues/37))
   - .NET 10 and .NET 11 reach their end of support on the same day, 14 November 2028.
   - The packages ask for the .NET 11 versions of their dependencies: `Microsoft.Extensions.AI.Abstractions` 11.0.0 and `Npgsql.EntityFrameworkCore.PostgreSQL` 11.0.0, which brings EF Core 11. A host that still uses EF Core 10 moves to EF Core 11 with them. `Polly.Core` stays at 8.9.1. The packages with the abstractions of logging, dependency injection and hosting are gone from the list, because .NET 11 contains them.
