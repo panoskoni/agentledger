@@ -65,6 +65,18 @@ jobs:
           AGENTLEDGER_SKIP_INTEGRATION_TESTS: true
         run: ./run-tests.ps1 -Configuration ${{ matrix.configuration }}
 
+      # The React app takes its types from the document that the build of the refund agent writes, so
+      # the committed one must be what the code gives. Written again here with a connection string
+      # that nobody answers, because a build must never open the database of whoever runs it.
+      - name: Check that the OpenAPI document is current
+        shell: bash
+        env:
+          ConnectionStrings__AgentLedger: Host=127.0.0.1;Port=1;Database=none;Username=nobody
+        run: |
+          rm AgentLedger.Samples.RefundAgent/obj/*.OpenApiFiles.cache AgentLedger.Samples.Portal/ClientApp/openapi/refund-agent.json
+          dotnet build AgentLedger.Samples.RefundAgent --configuration ${{ matrix.configuration }} --no-restore
+          git diff --exit-code -- AgentLedger.Samples.Portal/ClientApp/openapi
+
       # Uploaded after a failure too, because the TRX report is where a failing test is explained.
       - name: Upload the test reports and the coverage
         if: always()
@@ -141,8 +153,9 @@ jobs:
       - name: Install the packages of the lock file
         run: npm ci
 
-      # Type check, unit tests, lint, format check and a production build, as `npm run check` does
-      # locally. The Playwright walkthrough needs the live demo IdentityServer, so it is not run here.
+      # The generated API types against the OpenAPI document, then the type check, unit tests, lint,
+      # format check and a production build, as `npm run check` does locally. The Playwright
+      # walkthrough needs the live demo IdentityServer, so it is not run here.
       - name: Check the React app
         run: npm run check
 
