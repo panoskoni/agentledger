@@ -1,4 +1,4 @@
-using AgentLedger.Samples.RefundAgent.Models;
+using AgentLedger.Common.Models;
 
 namespace AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
 
@@ -17,12 +17,12 @@ namespace AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
 /// <param name="Steps">The steps of the run, in their order.</param>
 internal sealed record RefundRunResponse(
     Guid RunId,
-    string Status,
+    RunStatus Status,
     string Text,
     string RequestedBy,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    RefundResult? Result,
+    RefundResultResponse? Result,
     string? Error,
     DateTimeOffset? WaitUntil,
     IReadOnlyList<RefundStepResponse> Steps);

@@ -166,7 +166,7 @@ internal class RefundsHandler : BaseHandler
         {
             if (await runner.GetRunAsync(request.RunId, cancellationToken) is { } run)
             {
-                items.Add(new RefundListItemResponse(request.RunId, request.Text, run.Status.ToString(), request.OwnerName, request.CreatedAt, run.UpdatedAt));
+                items.Add(new RefundListItemResponse(request.RunId, request.Text, run.Status, request.OwnerName, request.CreatedAt, run.UpdatedAt));
             }
         }
 
@@ -290,15 +290,15 @@ internal class RefundsHandler : BaseHandler
         var result = run.OutputJson is null ? null : JsonSerializer.Deserialize<RefundResult>(run.OutputJson);
         var response = new RefundRunResponse(
             run.RunId,
-            run.Status.ToString(),
+            run.Status,
             request.Text,
             request.OwnerName,
             request.CreatedAt,
             run.UpdatedAt,
-            result,
+            result is null ? null : RefundResultResponse.FromResult(result),
             run.Error?.Type,
             run.WaitUntil,
-            [.. steps.Select(step => new RefundStepResponse(step.Sequence, step.Name, step.Status.ToString(), step.Request, step.WaitUntil, step.StartedAt, step.CompletedAt))]);
+            [.. steps.Select(step => new RefundStepResponse(step.Sequence, step.Name, step.Status, step.Request, step.WaitUntil, step.StartedAt, step.CompletedAt))]);
 
         return Results.Ok(response);
     }

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
@@ -25,6 +26,12 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
     private const string LargeRefundText = "Please refund 450 EUR for order-1003, the jacket does not fit.";
 
     private static readonly Guid s_unknownRunId = new("0193a5f0-0000-7000-8000-000000000001");
+
+    // Refuses the number of an enum, so every test that reads a status also proves it is a name.
+    private static readonly JsonSerializerOptions s_jsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+    };
 
     private readonly RefundAgentFactory _factory = new();
 
@@ -55,9 +62,9 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         await _factory.ResumeAsync(accepted.RunId);
         var refund = await GetAsync<RefundRunResponse>(client, $"/refunds/{accepted.RunId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Completed));
+        refund.Status.ShouldBe(RunStatus.Completed);
         refund.RequestedBy.ShouldBe("client:refund-importer");
-        refund.Result.ShouldNotBeNull().Outcome.ShouldBe("Refunded");
+        refund.Result.ShouldNotBeNull().Outcome.ShouldBe(RefundOutcome.Refunded);
     }
 
     // A refund without a text cannot be read by the model, so it is refused before a run starts.
@@ -270,7 +277,7 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         list.Items.Select(item => item.RunId).ShouldBe([secondRunId, firstRunId]);
         var newest = list.Items[0];
         newest.Text.ShouldBe(LargeRefundText);
-        newest.Status.ShouldBe(nameof(RunStatus.Waiting));
+        newest.Status.ShouldBe(RunStatus.Waiting);
         newest.RequestedBy.ShouldBe(TestTokens.Alice.Name);
         newest.CreatedAt.ShouldBe(_factory.TimeProvider.GetUtcNow());
     }
@@ -370,7 +377,7 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         // Assert
         refund.RunId.ShouldBe(runId);
-        refund.Status.ShouldBe(nameof(RunStatus.Waiting));
+        refund.Status.ShouldBe(RunStatus.Waiting);
         refund.RequestedBy.ShouldBe(TestTokens.Alice.Name);
         refund.WaitUntil.ShouldBe(_factory.TimeProvider.GetUtcNow().AddDays(1));
     }
@@ -403,6 +410,30 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         approval.GetProperty("request").GetString().ShouldNotBeNull().ShouldContain("order-1003");
     }
 
+    // The answer has a type of its own, so the API can change without the output in the journal, which
+    // a run of an earlier version left behind. Both hold the outcome as the same text.
+    [Fact]
+    public async Task GetRefundAsync_GivenAPaidRefund_ShouldNameTheOutcomeAsTheJournalDoes()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        var runId = await CreateRefundAsync(alice, SmallRefundText);
+        var run = await _factory.ResumeAsync(runId);
+
+        // Act
+        var body = await alice.GetStringAsync($"/refunds/{runId}", TestToken);
+
+        // Assert
+        using var answer = JsonDocument.Parse(body);
+        answer.RootElement.GetProperty("status").GetString().ShouldBe("Completed");
+        var result = answer.RootElement.GetProperty("result");
+        result.EnumerateObject().Select(property => property.Name).ShouldBe(["outcome", "orderId", "amount", "chargeId", "explanation"]);
+        result.GetProperty("outcome").GetString().ShouldBe("Refunded");
+
+        using var output = JsonDocument.Parse(run.OutputJson.ShouldNotBeNull());
+        output.RootElement.GetProperty("Outcome").GetString().ShouldBe("Refunded");
+    }
+
     // The message of an error can hold details of the payment API, so the run shows only its type.
     [Fact]
     public async Task GetRefundAsync_GivenAFailedRun_ShouldReturnTheErrorTypeWithoutTheMessage()
@@ -418,8 +449,8 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         // Assert
         var body = await response.Content.ReadAsStringAsync(TestToken);
-        var refund = JsonSerializer.Deserialize<RefundRunResponse>(body, JsonSerializerOptions.Web).ShouldNotBeNull();
-        refund.Status.ShouldBe(nameof(RunStatus.Failed));
+        var refund = JsonSerializer.Deserialize<RefundRunResponse>(body, s_jsonOptions).ShouldNotBeNull();
+        refund.Status.ShouldBe(RunStatus.Failed);
         refund.Error.ShouldBe(typeof(ToolRejectedException).FullName);
         body.ShouldNotContain("refused the charge");
     }
@@ -553,7 +584,7 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         var refund = await GetAsync<RefundRunResponse>(alice, $"/refunds/{runId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Completed));
+        refund.Status.ShouldBe(RunStatus.Completed);
         refund.Result.ShouldNotBeNull().Explanation.ShouldBe($"Approved by {TestTokens.Bob.Name}.");
         _factory.Payments.Charges.ShouldHaveSingleItem().Amount.ShouldBe(450m);
     }
@@ -678,9 +709,9 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         var refund = await GetAsync<RefundRunResponse>(alice, $"/refunds/{runId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Completed));
+        refund.Status.ShouldBe(RunStatus.Completed);
         var result = refund.Result.ShouldNotBeNull();
-        result.Outcome.ShouldBe("NotRefunded");
+        result.Outcome.ShouldBe(RefundOutcome.NotRefunded);
         result.Explanation.ShouldBe($"Rejected by {TestTokens.Bob.Name}.");
         _factory.Payments.Charges.ShouldBeEmpty();
     }
@@ -828,9 +859,9 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         var refund = await GetAsync<RefundRunResponse>(_factory.CreateClient(TestTokens.Alice), $"/refunds/{runId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Completed));
+        refund.Status.ShouldBe(RunStatus.Completed);
         var result = refund.Result.ShouldNotBeNull();
-        result.Outcome.ShouldBe("Refunded");
+        result.Outcome.ShouldBe(RefundOutcome.Refunded);
         result.ChargeId.ShouldBe(charge.ChargeId);
         _factory.Payments.Charges.ShouldHaveSingleItem();
     }
@@ -850,8 +881,8 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         var refund = await GetAsync<RefundRunResponse>(_factory.CreateClient(TestTokens.Alice), $"/refunds/{runId}");
-        refund.Status.ShouldBe(nameof(RunStatus.Failed));
-        refund.Steps.Single(step => step.Name == PayRefundTool.ToolName).Status.ShouldBe(nameof(StepStatus.Failed));
+        refund.Status.ShouldBe(RunStatus.Failed);
+        refund.Steps.Single(step => step.Name == PayRefundTool.ToolName).Status.ShouldBe(StepStatus.Failed);
         _factory.Payments.Charges.ShouldHaveSingleItem();
     }
 
@@ -1006,6 +1037,6 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         var response = await client.GetAsync(path, TestToken);
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        return (await response.Content.ReadFromJsonAsync<T>(TestToken)).ShouldNotBeNull();
+        return (await response.Content.ReadFromJsonAsync<T>(s_jsonOptions, TestToken)).ShouldNotBeNull();
     }
 }

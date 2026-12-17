@@ -32,6 +32,7 @@ internal class Startup(IConfiguration configuration)
         services.AddAgentLedgerWorkflow<RefundWorkflow>();
         services.AddRefundRequestStore(_connectionString);
         services.AddSampleAuthentication(configuration);
+        services.AddSampleJson();
         services.AddSampleTelemetry(configuration);
         services.AddEndpointHandlers();
     }
