@@ -1,6 +1,6 @@
 # Changelog
 
-## vNext
+## 0.2.0
 - Lets approvers settle unknown payments in the portal, backs the security of the portal and the refund agent with tests, generates the API types of its app, keeps forms when a session ends, and checks the health of the sample hosts. ([#21](https://github.com/panoskoni/agentledger/issues/21))
   - The approvals page lists the refunds whose payment is unknown, with the idempotency key to look up at the payment provider, and settles them with the charge that was found or the reason there is none. `GET /refunds/settlements` gives the list to approvers, without their own refunds and without the window of 200 requests that the approvals have.
   - Breaking for callers of the sample: a settlement with `tookEffect: false` needs a `reason`, and the agent asks the payment API before it accepts one. It answers 409 with the `chargeId` when a charge exists and 502 when the API does not answer; before, the run ended as failed although money moved.
