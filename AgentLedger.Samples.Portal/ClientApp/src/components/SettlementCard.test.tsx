@@ -1,10 +1,10 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { browser } from '../api/bffClient';
 import type { SettlementItem } from '../api/types';
-import { bob, unknownPayment } from '../test/fixtures';
+import { aliceClaims, bob, bobClaims, unknownPayment } from '../test/fixtures';
 import { renderAt } from '../test/render';
 import { server } from '../test/server';
 
@@ -150,6 +150,29 @@ describe('SettlementCard', () => {
     expect(within(alert).getByRole('link', { name: 'Sign in (new tab)' })).toBeInTheDocument();
     expect(assign).not.toHaveBeenCalled();
     expect(reason).toHaveValue('Asked the provider');
+  });
+
+  // A settlement cannot be taken back, so it must not go out under the cookie of somebody else who
+  // signed in after Bob.
+  it('SettlementCard_GivenAnotherUserSignedInBeforeTheSettlement_ShouldReloadInsteadOfSending', async () => {
+    // Arrange
+    const reload = vi.spyOn(browser, 'reload').mockImplementation(() => undefined);
+    server.use(http.get('/bff/user', () => HttpResponse.json(bobClaims)));
+    const sent = acceptSettlements();
+    const { user } = renderAt('/approvals');
+    const card = await findCard();
+    await user.click(within(card).getByRole('radio', { name: 'I found the charge' }));
+    await user.type(within(card).getByRole('textbox', { name: 'Charge id' }), 'ch_7');
+    server.use(http.get('/bff/user', () => HttpResponse.json(aliceClaims)));
+
+    // Act
+    await user.click(within(card).getByRole('button', { name: 'Settle payment' }));
+
+    // Assert
+    await waitFor(() => {
+      expect(reload).toHaveBeenCalledOnce();
+    });
+    expect(sent).toEqual([]);
   });
 
   function findCard() {

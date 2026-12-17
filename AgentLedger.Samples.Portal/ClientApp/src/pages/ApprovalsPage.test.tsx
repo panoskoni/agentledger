@@ -1,10 +1,10 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
 import { browser } from '../api/bffClient';
 import type { ApprovalItem } from '../api/types';
-import { approval, bob, unknownPayment } from '../test/fixtures';
+import { aliceClaims, approval, bob, bobClaims, unknownPayment } from '../test/fixtures';
 import { renderAt } from '../test/render';
 import { server } from '../test/server';
 
@@ -149,5 +149,33 @@ describe('ApprovalsPage', () => {
     expect(within(alert).getByRole('link', { name: 'Sign in (new tab)' })).toBeInTheDocument();
     expect(assign).not.toHaveBeenCalled();
     expect(comment).toHaveValue('Checked with the customer');
+  });
+
+  // The cookie is that of whoever signed in last, so the approval of Bob would carry another name.
+  it('ApprovalsPage_GivenAnotherUserSignedInBeforeTheDecision_ShouldReloadInsteadOfSending', async () => {
+    // Arrange
+    const reload = vi.spyOn(browser, 'reload').mockImplementation(() => undefined);
+    let posted = false;
+    server.use(
+      http.get('/bff/user', () => HttpResponse.json(bobClaims)),
+      http.get('/api/refunds/me', () => HttpResponse.json(bob)),
+      http.get('/api/refunds/approvals', () => HttpResponse.json({ items: [approval] })),
+      http.post(`/api/refunds/${approval.runId}/approval`, () => {
+        posted = true;
+        return HttpResponse.json({ runId: approval.runId });
+      }),
+    );
+    const { user } = renderAt('/approvals');
+    const card = await screen.findByRole('article', { name: approval.text });
+    server.use(http.get('/bff/user', () => HttpResponse.json(aliceClaims)));
+
+    // Act
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+
+    // Assert
+    await waitFor(() => {
+      expect(reload).toHaveBeenCalledOnce();
+    });
+    expect(posted).toBe(false);
   });
 });
