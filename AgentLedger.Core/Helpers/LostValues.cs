@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -14,6 +16,7 @@ internal static class LostValues
     // Stands in a path for the members of a derived type that the declared type does not know.
     private const string MembersOfADerivedType = "*";
 
+    private static readonly ConcurrentDictionary<Type, string?> s_unwrittenFields = new();
     private static readonly JsonSerializerOptions s_everyMember = CreateOptionsWithEveryMember();
 
     /// <summary>
@@ -38,6 +41,19 @@ internal static class LostValues
         using var before = JsonSerializer.SerializeToDocument(given, s_everyMember);
 
         return Find(stored.RootElement, after.RootElement, before.RootElement, "$");
+    }
+
+    /// <summary>
+    /// The first public field, at any depth of a type, that JSON does not write, or <c>null</c> when
+    /// there is none. It needs no value, so it can be asked before the work that makes one.
+    /// </summary>
+    /// <remarks>
+    /// A field that its type ignores or includes with an attribute does not count, and neither does a
+    /// read-only one, which its constructor may compute again.
+    /// </remarks>
+    public static string? FindUnwrittenField(Type type)
+    {
+        return s_unwrittenFields.GetOrAdd(type, static type => FindUnwrittenField(type, []));
     }
 
     // What the journal stores is what the value has to read back as. A field is not stored, so for a
@@ -81,6 +97,53 @@ internal static class LostValues
     private static bool AreSame(JsonElement? first, JsonElement? second)
     {
         return first is { } one && second is { } other ? JsonElement.DeepEquals(one, other) : first is null && second is null;
+    }
+
+    private static string? FindUnwrittenField(Type type, HashSet<Type> seen)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+        if (!seen.Add(type))
+        {
+            return null;
+        }
+
+        JsonTypeInfo typeInfo;
+        try
+        {
+            typeInfo = s_everyMember.GetTypeInfo(type);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            // A type that JSON cannot describe fails when its value is written or read, with an error
+            // that names the cause.
+            return null;
+        }
+
+        if (typeInfo.Kind is JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary)
+        {
+            return typeInfo.ElementType is { } elementType ? FindUnwrittenField(elementType, seen) : null;
+        }
+
+        foreach (var property in typeInfo.Properties.Where(property => property.Get is not null))
+        {
+            if (property.AttributeProvider is FieldInfo { IsInitOnly: false } field && !field.IsDefined(typeof(JsonIncludeAttribute)))
+            {
+                return $"{type.Name}.{field.Name}";
+            }
+
+            // A property that is not read back, such as a computed one, has nothing to lose, and one
+            // with a converter of its own does not follow the contract of its type.
+            if ((property.Set is not null || property.AssociatedParameter is not null)
+                && property.CustomConverter is null
+                && FindUnwrittenField(property.PropertyType, seen) is { } nested)
+            {
+                return nested;
+            }
+        }
+
+        return (typeInfo.PolymorphismOptions?.DerivedTypes ?? [])
+            .Select(derived => FindUnwrittenField(derived.DerivedType, seen))
+            .FirstOrDefault(field => field is not null);
     }
 
     private static JsonSerializerOptions CreateOptionsWithEveryMember()

@@ -417,6 +417,13 @@ internal sealed class WorkflowContext(
         // replayed, because a replay runs nothing.
         ThrowIfCutOff();
 
+        // Only before a step that executes: a recorded result is replayed as its first attempt saw it.
+        // A value with a format of its own follows the contract of its package.
+        if (format is null)
+        {
+            JournalSerializer.EnsureEveryFieldIsWritten<TResult>($"Step '{slot.Name}' of run {RunId}");
+        }
+
         return TrackStepAsync(slot, kind, () => ExecuteUntrackedAsync(slot, action, budget, shouldRetry, format, cancellationToken));
     }
 
@@ -538,6 +545,7 @@ internal sealed class WorkflowContext(
         }
 
         ThrowIfCutOff();
+        JournalSerializer.EnsureEveryFieldIsWritten<TOutput>($"Step '{slot.Name}' of run {RunId}");
 
         return await TrackStepAsync(slot, StepKind.ToolCall(tool), () => CallUnsafeToolOnceAsync(slot, tool, input, call, cancellationToken));
     }

@@ -326,6 +326,67 @@ public class WorkflowContextTests
         lookups.ShouldBe(1);
     }
 
+    // The parts of a tuple never reach the journal, so after the step they would be gone for good and the
+    // workflow would go on with defaults. The type says so before the step runs, when nothing is lost yet.
+    [Fact]
+    public async Task StepAsync_GivenAResultWithFieldsThatJsonLeavesOut_ShouldNotRunTheStepUntilTheTypeIsFixed()
+    {
+        // Arrange
+        var lookups = 0;
+        var workflow = new DelegateWorkflow<string, string>("looking-up", async (context, input, token) =>
+        {
+            _lastRunId = context.RunId;
+            return (await context.StepAsync("look-up-order", _ =>
+            {
+                lookups++;
+                return Task.FromResult((OrderId: input, Amount: 25.00m));
+            }, token)).OrderId;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, "order-1", TestToken));
+        var lookupsWithTheTuple = lookups;
+        var stored = (await _journal.GetRunAsync(_lastRunId, TestToken)).ShouldNotBeNull();
+        var steps = await _journal.GetStepsAsync(_lastRunId, TestToken);
+        _catalog.Add(new DelegateWorkflow<string, string>("looking-up", async (context, input, token) =>
+            (await context.StepAsync("look-up-order", _ =>
+            {
+                lookups++;
+                return Task.FromResult(new Order(input));
+            }, token)).OrderId));
+        var run = await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        exception.Message.ShouldContain("Item1");
+        lookupsWithTheTuple.ShouldBe(0);
+        stored.Status.ShouldBe(RunStatus.Running);
+        steps.ShouldBeEmpty();
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("order-1"));
+        lookups.ShouldBe(1);
+    }
+
+    // A step that 0.1.0 recorded gave its workflow the same empty tuple on the first attempt, and its
+    // work is done, so the upgrade must not stop the run at it.
+    [Fact]
+    public async Task StepAsync_GivenARecordedResultWithFieldsThatJsonLeftOut_ShouldReplayIt()
+    {
+        // Arrange
+        var runId = Guid.CreateVersion7(s_startTime);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "counting", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
+        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "count", Status = StepStatus.Completed, ResultJson = "{}", StartedAt = s_startTime, CompletedAt = s_startTime }, fencingToken: 0, TestToken);
+        _catalog.Add(new DelegateWorkflow<int, int>("counting", async (context, _, token) =>
+            (await context.StepAsync("count", _ => Task.FromResult((Orders: 42, Lines: 7)), token)).Orders));
+
+        // Act
+        var run = await _sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("0");
+    }
+
     // A workflow that catches everything around a step must not complete its run with a value it made
     // up for the one it could not read.
     [Fact]
@@ -1267,6 +1328,38 @@ public class WorkflowContextTests
         tool.Charges.ShouldHaveSingleItem();
     }
 
+    // A payment whose id never reaches the journal could not be found again, so the tool must not be
+    // called at all, and no started record may say that it was.
+    [Theory]
+    [InlineData(ToolSafety.SafeToRetry)]
+    [InlineData(ToolSafety.NeverRetried)]
+    public async Task CallToolAsync_GivenAnOutputWithFieldsThatJsonLeavesOut_ShouldNotCallTheTool(ToolSafety safety)
+    {
+        // Arrange
+        var calls = 0;
+        var policy = safety is ToolSafety.SafeToRetry ? ToolPolicy.SafeToRetry : ToolPolicy.NeverRetried;
+        var tool = new DelegateTool<PaymentRequest, List<PaymentWithAField>>("charge-card", policy, (_, _, _) =>
+        {
+            calls++;
+            return Task.FromResult<List<PaymentWithAField>>([new PaymentWithAField { PaymentId = "payment-1" }]);
+        });
+        var workflow = new DelegateWorkflow<PaymentRequest, int>("paying-with-a-field", async (context, input, token) =>
+        {
+            _lastRunId = context.RunId;
+            return (await context.CallToolAsync(tool, input, token)).Count;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, s_payment, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        calls.ShouldBe(0);
+        (await _journal.GetStepsAsync(_lastRunId, TestToken)).ShouldBeEmpty();
+        (await _journal.GetRunAsync(_lastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
     // A tool or a chat client that breaks the rules is a mistake in the code, which a deployment
     // fixes. A workflow that catches everything must not complete the run with a fallback first.
     [Theory]
@@ -1622,6 +1715,11 @@ public class WorkflowContextTests
     }
 
     private sealed record Order(string OrderId) : IOrder;
+
+    private sealed class PaymentWithAField
+    {
+        public string? PaymentId;
+    }
 
     // Creates an order once. A call that loses its answer times out, and the check finds the order.
     private sealed class OrderTool<TOrder>(Func<string, TOrder> create) : ICheckableTool<string, TOrder>

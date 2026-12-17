@@ -104,6 +104,51 @@ public class LostValuesTests
 
     #endregion
 
+    #region FindUnwrittenField
+
+    // A step is refused by its type, before there is a value, so the field has to be found wherever the
+    // type holds it.
+    [Theory]
+    [InlineData(typeof((int, string)), "ValueTuple`2.Item1")]
+    [InlineData(typeof((int, string)?), "ValueTuple`2.Item1")]
+    [InlineData(typeof(OrderWithAField), "OrderWithAField.OrderId")]
+    [InlineData(typeof(List<OrderWithAField>), "OrderWithAField.OrderId")]
+    [InlineData(typeof(Dictionary<string, OrderWithAField[]>), "OrderWithAField.OrderId")]
+    [InlineData(typeof(OrderWithANestedField), "OrderWithAField.OrderId")]
+    [InlineData(typeof(Shape), "Square.Side")]
+    public void FindUnwrittenField_GivenATypeWithAField_ShouldNameIt(Type type, string expected)
+    {
+        // Act & Assert
+        LostValues.FindUnwrittenField(type).ShouldBe(expected);
+    }
+
+    // Refusing one of these would stop a step that loses nothing.
+    [Theory]
+    [InlineData(typeof(object))]
+    [InlineData(typeof(string))]
+    [InlineData(typeof(Guid))]
+    [InlineData(typeof(DateTimeOffset?))]
+    [InlineData(typeof(JsonElement))]
+    [InlineData(typeof(OrderWithComputedProperties))]
+    [InlineData(typeof(OrderWithIgnoredMembers))]
+    [InlineData(typeof(OrderWithIncludedMembers))]
+    [InlineData(typeof(OrderWithAComputedField))]
+    [InlineData(typeof(OrderWithAConvertedMember))]
+    [InlineData(typeof(OrderWithDictionaries))]
+    [InlineData(typeof(Basket))]
+    [InlineData(typeof(Category))]
+    [InlineData(typeof(ChatMessage))]
+    [InlineData(typeof(ApprovalDecision))]
+    [InlineData(typeof(IDisposable))]
+    [InlineData(typeof(Action))]
+    public void FindUnwrittenField_GivenATypeThatJsonWritesWhole_ShouldFindNothing(Type type)
+    {
+        // Act & Assert
+        LostValues.FindUnwrittenField(type).ShouldBeNull();
+    }
+
+    #endregion
+
     #region ReadBack
 
     // A computed property that needs an ignored member throws once that member is gone; the caller has
@@ -288,6 +333,45 @@ public class LostValuesTests
         public Payment? Customer { get; init; }
 
         public decimal Paid => Customer!.Amount;
+    }
+
+    private sealed record OrderWithANestedField(string Id, OrderWithAField? Details);
+
+    [JsonDerivedType(typeof(Square), "square")]
+    private abstract class Shape;
+
+    private sealed class Square : Shape
+    {
+        public int Side = 1;
+    }
+
+    // The constructor computes the field again when the value is read.
+    private sealed class OrderWithAComputedField(decimal amount)
+    {
+        public readonly decimal Tax = amount / 5;
+
+        public decimal Amount { get; } = amount;
+    }
+
+    private sealed class OrderWithAConvertedMember
+    {
+        [JsonConverter(typeof(FieldConverter))]
+        public OrderWithAField? Details { get; init; }
+    }
+
+    private sealed record Category(string Name, Category? Parent, List<Category> Children);
+
+    private sealed class FieldConverter : JsonConverter<OrderWithAField>
+    {
+        public override OrderWithAField Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            return new OrderWithAField { OrderId = reader.GetString() };
+        }
+
+        public override void Write(Utf8JsonWriter writer, OrderWithAField value, JsonSerializerOptions options)
+        {
+            writer.WriteStringValue(value.OrderId);
+        }
     }
 
     // Reads a number without its scale, so 1.0 is written again as 1.

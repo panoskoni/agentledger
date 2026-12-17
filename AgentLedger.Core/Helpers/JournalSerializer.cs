@@ -128,6 +128,25 @@ internal static class JournalSerializer
                 $"The JSON of {description} loses a value of {typeof(T).Name} at {lost}: it is not written, or it is not read back as it was. JSON leaves out the parts of a value tuple, public fields and the members of a derived type, and does not set a property without a public setter or constructor parameter. Change the type, or mark a member that does not matter with [JsonIgnore].");
     }
 
+    /// <summary>
+    /// Refuses a result type with public fields that JSON leaves out, such as a value tuple, before the
+    /// work that makes the result. Afterwards the work would be done and a part of its result gone.
+    /// </summary>
+    /// <remarks>
+    /// Only what the type alone tells for certain. A property that is recorded and not read back, such
+    /// as one with a private setter, may as well be computed again by a constructor.
+    /// </remarks>
+    /// <param name="description">What the result is, for the error message.</param>
+    public static void EnsureEveryFieldIsWritten<T>(string description)
+    {
+        if (LostValues.FindUnwrittenField(typeof(T)) is { } field)
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.StepResultUnreadable,
+                $"{description} was not executed, because JSON does not write the public field {field}, so its value would be lost. Return a type with properties, such as a record, or mark the field with [JsonInclude], or with [JsonIgnore] when it does not matter.");
+        }
+    }
+
     private static void EnsureMember(string json, string member)
     {
         using var document = JsonDocument.Parse(json);
