@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AgentLedger.Common.Abstractions;
+using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
 using AgentLedger.Samples.RefundAgent.Constants;
@@ -909,6 +910,8 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestToken);
+        problem.GetProperty("errorCode").GetString().ShouldBe(ErrorCodes.OutcomeNotUnknown);
     }
 
     // Settling says whether money moved, so an approver may not say it about their own refund.
@@ -1025,11 +1028,13 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         _factory.Payments.Charges.ShouldHaveSingleItem();
     }
 
-    // The approver found no charge; the run must end as failed instead of paying on its own.
+    // The approver found no charge and neither does the host; the run must end as failed instead of
+    // paying on its own.
     [Fact]
     public async Task SettlePaymentAsync_GivenThatThePaymentDidNotTakeEffect_ShouldFailTheRun()
     {
         // Arrange
+        _factory.Payments.LosesCharges = true;
         var runId = await CreateRefundWithAnUnknownPaymentAsync();
         var bob = _factory.CreateClient(TestTokens.Bob);
 
@@ -1042,7 +1047,72 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         var refund = await GetAsync<RefundRunResponse>(_factory.CreateClient(TestTokens.Alice), $"/refunds/{runId}");
         refund.Status.ShouldBe(RunStatus.Failed);
         refund.Steps.Single(step => step.Name == PayRefundTool.ToolName).Status.ShouldBe(StepStatus.Failed);
-        _factory.Payments.Charges.ShouldHaveSingleItem();
+        _factory.Payments.Charges.ShouldBeEmpty();
+        var journal = _factory.Services.GetRequiredService<IJournalStore>();
+        (await journal.GetStepsAsync(runId, TestToken)).Single(step => step.Name == PayRefundTool.ToolName)
+            .Error.ShouldNotBeNull().Message.ShouldBe("Bob Smith settled that the call did not take effect: The provider lists no charge.");
+    }
+
+    // An approver who looked in the wrong place must not end a refund as failed when the money moved:
+    // that cannot be corrected, and the customer would ask for the same refund again.
+    [Fact]
+    public async Task SettlePaymentAsync_GivenNoChargeAlthoughThePaymentApiListsOne_ShouldReturnConflictWithTheCharge()
+    {
+        // Arrange
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var charge = _factory.Payments.Charges.ShouldHaveSingleItem();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: false, Reason: "The provider lists no charge."), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestToken);
+        problem.GetProperty("chargeId").GetString().ShouldBe(charge.ChargeId);
+        problem.GetProperty("detail").GetString().ShouldNotBeNull().ShouldContain(charge.ChargeId);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.OutcomeUnknown);
+    }
+
+    // A silent payment API proves nothing. The refund must stay unknown, so it can still be settled
+    // with its charge once the API answers.
+    [Fact]
+    public async Task SettlePaymentAsync_GivenNoChargeWhileThePaymentApiIsSilent_ShouldReturnBadGatewayAndStaySettleable()
+    {
+        // Arrange
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var charge = _factory.Payments.Charges.ShouldHaveSingleItem();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        _factory.Payments.Unavailable = true;
+        var whileSilent = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: false, Reason: "The provider lists no charge."), TestToken);
+        _factory.Payments.Unavailable = false;
+        var afterwards = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: true, charge.ChargeId), TestToken);
+
+        // Assert
+        whileSilent.StatusCode.ShouldBe(HttpStatusCode.BadGateway);
+        afterwards.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.Completed);
+    }
+
+    // The reason is all that later explains why a refund was not paid, so the host must not make one up.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task SettlePaymentAsync_GivenNoChargeWithoutAReason_ShouldReturnBadRequest(string? reason)
+    {
+        // Arrange
+        _factory.Payments.LosesCharges = true;
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: false, Reason: reason), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.OutcomeUnknown);
     }
 
     // A payment API that fails is not a mistake of the approver; it must be named as such, not

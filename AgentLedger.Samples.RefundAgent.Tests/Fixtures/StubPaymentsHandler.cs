@@ -30,6 +30,12 @@ internal sealed class StubPaymentsHandler : HttpMessageHandler
     /// </summary>
     public bool Unavailable { get; set; }
 
+    /// <summary>
+    /// Whether an <see cref="Unavailable"/> API fails before it records the charge, so the payment
+    /// becomes unknown although no money moved.
+    /// </summary>
+    public bool LosesCharges { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var path = request.RequestUri?.AbsolutePath ?? string.Empty;
@@ -45,6 +51,11 @@ internal sealed class StubPaymentsHandler : HttpMessageHandler
             if (payment!.OrderId == RefusedOrderId)
             {
                 return new HttpResponseMessage(HttpStatusCode.BadRequest);
+            }
+
+            if (Unavailable && LosesCharges)
+            {
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             }
 
             var idempotencyKey = request.Headers.GetValues("Idempotency-Key").Single();

@@ -422,19 +422,22 @@ internal class RefundsHandler : BaseHandler
     /// Records what an approver found out about a payment whose outcome stayed unknown.
     /// </summary>
     /// <remarks>
-    /// - The settlement is recorded under the name of the caller.
+    /// - The journal keeps the name of the caller only for a payment that was not made, in the error of
+    ///   the step. For one that was made, the name is in the log of the library and nowhere else.
     /// - An approver may not settle their own refund, for the same reason as a decision, and a run
     ///   without a refund request cannot be settled at all.
     /// - With <c>tookEffect</c>, the charge id the approver found is looked up at the payment API,
     ///   and the run goes on with that charge; the refund is not paid again.
-    /// - Without it, the payment step fails with the reason, and the run ends as failed.
+    /// - Without it, the payment step fails with the reason, and the run ends as failed. That cannot be
+    ///   corrected later, so the payment API is asked for the charges of the refund first, and the
+    ///   answer is accepted only when it lists none.
     /// </remarks>
     /// <response code="200">The settlement was recorded.</response>
-    /// <response code="400">The settlement names a charge this refund did not make, or its charge id or reason is longer than 500 characters.</response>
+    /// <response code="400">The settlement names a charge this refund did not make, gives no reason why there is none, or its charge id or reason is longer than 500 characters.</response>
     /// <response code="403">The caller is not an approver, or the refund is their own.</response>
     /// <response code="404">No refund request has the id.</response>
-    /// <response code="409">The payment of the run is not unknown, or another host holds the run.</response>
-    /// <response code="502">The payment API did not answer the lookup of the charge.</response>
+    /// <response code="409">The payment of the run is not unknown, another host holds the run, or the payment API lists a charge for a payment that is said not to be made; <c>chargeId</c> then names it.</response>
+    /// <response code="502">The payment API did not answer the lookup of the charge, so nothing was recorded.</response>
     private static async Task<IResult> SettlePaymentAsync(
         [FromRoute] Guid runId,
         ClaimsPrincipal user,
@@ -451,12 +454,27 @@ internal class RefundsHandler : BaseHandler
             return tooLong;
         }
 
+        if (!request.TookEffect && string.IsNullOrWhiteSpace(request.Reason))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.Reason)] = ["Say how you know that no charge was made."] });
+        }
+
         // Before the lookup of the charge, so a caller who may not settle the run cannot make the
         // host call the payment API.
         var caller = GetCaller(user);
         if (await CheckMayDecideAsync(runId, caller, requests, cancellationToken) is { } refused)
         {
             return refused;
+        }
+
+        // Also before the lookup: the charge of a refund that is simply paid says nothing about an
+        // unknown payment. The runner checks it again under its lease.
+        if (await runner.GetRunAsync(runId, cancellationToken) is { Status: not RunStatus.OutcomeUnknown } run)
+        {
+            return Results.Problem(
+                detail: $"Run {runId} is {run.Status}, so it has no unknown payment to settle.",
+                statusCode: StatusCodes.Status409Conflict,
+                extensions: new Dictionary<string, object?> { ["errorCode"] = ErrorCodes.OutcomeNotUnknown });
         }
 
         var settledBy = caller.Name;
@@ -471,13 +489,11 @@ internal class RefundsHandler : BaseHandler
             {
                 receipt = string.IsNullOrWhiteSpace(request.ChargeId) ? null : await payments.FindChargeAsync(request.ChargeId, cancellationToken);
             }
-            catch (Exception exception) when (exception is HttpRequestException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+            catch (Exception exception) when (IsPaymentApiFailure(exception, cancellationToken))
             {
-                // A failure or a timeout of the payment API is no mistake of the caller; the approver
-                // can send the settlement again once the API answers.
                 logger.LogWarning(exception, "The payment API did not answer the lookup of charge {ChargeId} for run {RunId}.", request.ChargeId, runId);
 
-                return Results.Problem(detail: "The payment API did not answer.", statusCode: StatusCodes.Status502BadGateway);
+                return PaymentApiDidNotAnswer();
             }
 
             if (receipt is null || receipt.IdempotencyKey != PayRefundTool.GetIdempotencyKey(runId))
@@ -489,7 +505,30 @@ internal class RefundsHandler : BaseHandler
         }
         else
         {
-            settlement = new OutcomeSettlement<PaymentReceipt>.DidNotTakeEffect { SettledBy = settledBy, Reason = request.Reason ?? "No charge was found." };
+            // A wrong no would end the run as failed although money moved, and the customer would ask
+            // for the same refund again. A silent API is no proof either way, so it accepts nothing:
+            // the outcome stays unknown, and the approver sends the settlement again.
+            IReadOnlyList<PaymentReceipt> charges;
+            try
+            {
+                charges = await payments.FindChargesAsync(PayRefundTool.GetIdempotencyKey(runId), cancellationToken);
+            }
+            catch (Exception exception) when (IsPaymentApiFailure(exception, cancellationToken))
+            {
+                logger.LogWarning(exception, "The payment API did not answer the lookup of the charges of run {RunId}.", runId);
+
+                return PaymentApiDidNotAnswer();
+            }
+
+            if (charges.Count > 0)
+            {
+                return Results.Problem(
+                    detail: $"The payment API lists the charge {charges[0].ChargeId} for this refund, so the payment was made. Settle it with that charge.",
+                    statusCode: StatusCodes.Status409Conflict,
+                    extensions: new Dictionary<string, object?> { ["chargeId"] = charges[0].ChargeId });
+            }
+
+            settlement = new OutcomeSettlement<PaymentReceipt>.DidNotTakeEffect { SettledBy = settledBy, Reason = request.Reason! };
         }
 
         try
@@ -551,6 +590,18 @@ internal class RefundsHandler : BaseHandler
         return request.OwnerId == caller.Id
             ? Results.Problem(detail: "An approver may not decide or settle their own refund.", statusCode: StatusCodes.Status403Forbidden)
             : null;
+    }
+
+    // A failure or a timeout of the payment API; a caller who gave up is neither.
+    private static bool IsPaymentApiFailure(Exception exception, CancellationToken cancellationToken)
+    {
+        return exception is HttpRequestException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested);
+    }
+
+    // No mistake of the caller: the approver can send the settlement again once the API answers.
+    private static IResult PaymentApiDidNotAnswer()
+    {
+        return Results.Problem(detail: "The payment API did not answer.", statusCode: StatusCodes.Status502BadGateway);
     }
 
     private static IResult? ValidateLength(string field, string? value, int maxLength)

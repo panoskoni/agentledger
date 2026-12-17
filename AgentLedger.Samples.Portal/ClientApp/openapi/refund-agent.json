@@ -970,22 +970,25 @@
         "type": "object",
         "properties": {
           "tookEffect": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the payment was made."
           },
           "chargeId": {
             "type": [
               "null",
               "string"
-            ]
+            ],
+            "description": "The charge of a payment that was made; required for one."
           },
           "reason": {
             "type": [
               "null",
               "string"
-            ]
+            ],
+            "description": "How the approver knows that no payment was made; required for that answer."
           }
         },
-        "description": "What an approver found at the payment provider about a payment whose outcome stayed unknown: the\ncharge it made, or the reason it made none. The approver is the caller."
+        "description": "What an approver found at the payment provider about a payment whose outcome stayed unknown: the\ncharge it made, or how they know that it made none. The approver is the caller."
       },
       "SettlementItemResponse": {
         "required": [

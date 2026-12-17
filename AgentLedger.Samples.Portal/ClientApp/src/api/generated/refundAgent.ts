@@ -397,11 +397,14 @@ export interface components {
         RunStatus: "Running" | "Completed" | "Failed" | "OutcomeUnknown" | "Waiting" | "Expired";
         /**
          * @description What an approver found at the payment provider about a payment whose outcome stayed unknown: the
-         *     charge it made, or the reason it made none. The approver is the caller.
+         *     charge it made, or how they know that it made none. The approver is the caller.
          */
         SettlePaymentRequest: {
+            /** @description Whether the payment was made. */
             tookEffect: boolean;
+            /** @description The charge of a payment that was made; required for one. */
             chargeId?: null | string;
+            /** @description How the approver knows that no payment was made; required for that answer. */
             reason?: null | string;
         };
         /** @description A refund whose payment has an unknown outcome and waits for an approver to settle it. */
