@@ -592,8 +592,9 @@ public class WorkflowRunner : IWorkflowRunner
                 ErrorCodes.OutcomeNotUnknown,
                 $"Step '{stepName}' of run {run.RunId} has no unknown outcome to settle.");
 
-        // An output of another type would fail on every resume, or read back as default values,
-        // and the step could not be settled again; it is refused before anything is written.
+        // An output of another type would fail on every resume, or read back with another meaning when
+        // the two types look alike, and the step could not be settled again; it is refused before
+        // anything is written.
         if (settlement is OutcomeSettlement<TOutput>.TookEffect
             && unknown.OutputType is { } outputType
             && !string.Equals(outputType, JournalSerializer.TypeName<TOutput>(), StringComparison.Ordinal))

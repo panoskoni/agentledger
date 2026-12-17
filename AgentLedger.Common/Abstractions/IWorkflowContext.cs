@@ -22,8 +22,10 @@ public interface IWorkflowContext
     /// - On resume, the steps must come in the same order with the same names; otherwise the resume
     ///   stops with <c>AGLC0201-01</c> and the run stays running, because the code changed after
     ///   the run started.
-    /// - The result is stored as JSON. A recorded result that no longer fits its type fails with
-    ///   <c>AGLC0202-01</c>; a property that was renamed or removed reads as its default instead.
+    /// - The result is stored as JSON, and the step returns it as the journal reads it back, on the
+    ///   first attempt as well. A result that does not match its type fails with <c>AGLC0202-01</c>,
+    ///   for example when a property was renamed or removed while the run was unfinished. The run stays
+    ///   running with the result in its journal and goes on once the type can read it.
     /// - A step whose action throws is recorded as failed and throws
     ///   <see cref="Exceptions.StepFailedException"/>, on the first attempt and on every replay. A
     ///   workflow may catch it and go on; one that does not fails with the error of the step.
@@ -85,6 +87,8 @@ public interface IWorkflowContext
     ///   <see cref="Exceptions.ToolOutcomeUnknownException"/>, which stops the run.
     /// - <see cref="Exceptions.ToolRejectedException"/> from the tool fails the step at once, without
     ///   a retry or a check.
+    /// - An output that cannot be read back fails with <c>AGLC0202-01</c>, as the result of any step.
+    ///   It is in the journal then, so the outcome is known and the tool is not called again.
     /// - The idempotency key of the call is <c>{runId}:{stepName}</c>, the same on every attempt.
     /// - A policy that cannot be applied fails with <c>AGLC0401-01</c> or <c>AGLC0401-02</c>
     ///   before the step starts.
