@@ -5,7 +5,8 @@
        the CompatibilitySuppressions.xml of each library) and compares nothing else: a removed member
        would pack without a word. This target hands the assemblies of both packages to the comparison
        of the SDK, so an API break still fails the pack. It stops by itself once the baseline is a
-       release with the current framework, which package validation compares again; remove it then. -->
+       release with the current framework, which package validation compares again; remove it then,
+       with the two ApiCompat properties in Directory.Build.props and the suppressions for 0.1.0. -->
   <Target Name="CompareApiAcrossFrameworks"
           AfterTargets="Pack"
           DependsOnTargets="CollectApiCompatInputs;FindReferenceAssembliesForReferences"
