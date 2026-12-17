@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { browser } from '../api/bffClient';
 import { alice, bob, waitingRefund } from '../test/fixtures';
-import { renderAt } from '../test/render';
+import { renderAt, returnToTheTab } from '../test/render';
 import { server } from '../test/server';
 
 describe('AppLayout', () => {
@@ -75,6 +75,25 @@ describe('AppLayout', () => {
     // Assert
     expect(screen.queryByRole('link', { name: 'My refunds' })).not.toBeInTheDocument();
     expect(assign).toHaveBeenCalledWith('/bff/login?returnUrl=%2Frefunds');
+  });
+
+  // The button in the bar is the one people reach for; in the same tab it would discard the form.
+  it('AppLayout_GivenASessionThatEnded_ShouldOfferTheSignInInANewTabAndKeepTheNavigation', async () => {
+    // Arrange
+    renderAt('/refunds');
+    await screen.findByRole('button', { name: 'Alice Smith' });
+    server.use(http.get('/bff/user', () => new HttpResponse(null, { status: 401 })));
+
+    // Act
+    await returnToTheTab();
+
+    // Assert
+    const navigation = screen.getByRole('navigation', { name: 'Main' });
+    const signIn = await within(navigation).findByRole('link', { name: 'Sign in (new tab)' });
+    expect(signIn).toHaveAttribute('href', '/bff/login?returnUrl=%2Fsigned-in');
+    expect(signIn).toHaveAttribute('target', '_blank');
+    expect(within(navigation).queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument();
+    expect(within(navigation).getByRole('link', { name: 'My refunds' })).toBeInTheDocument();
   });
 
   // Opening a private page without a session goes to the sign-in and comes back to that page.

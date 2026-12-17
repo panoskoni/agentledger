@@ -32,6 +32,20 @@ describe('LandingPage', () => {
     );
   });
 
+  // The counts use the token of the portal, so their 401 says nothing about the user's session.
+  it('LandingPage_GivenTheCountsAreRefused_ShouldKeepTheUserSignedIn', async () => {
+    // Arrange
+    server.use(http.get('/api/summary', () => new HttpResponse(null, { status: 401 })));
+
+    // Act
+    renderAt('/');
+
+    // Assert
+    expect(await screen.findByText('The counts are not available right now.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Alice Smith' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Go to my refunds' })).toBeInTheDocument();
+  });
+
   // A BFF that is down must not leave the page without a way in or a word about what happened.
   it.each([
     { failure: 'a server error', answer: () => new HttpResponse(null, { status: 500 }) },

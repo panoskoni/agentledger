@@ -14,6 +14,13 @@ export const aliceClaims: Claim[] = [
   { type: 'bff:logout_url', value: '/bff/logout?sid=session-1' },
 ];
 
+export const bobClaims: Claim[] = [
+  { type: 'sub', value: '2' },
+  { type: 'name', value: 'Bob Smith' },
+  { type: 'email', value: 'BobSmith@example.com' },
+  { type: 'bff:logout_url', value: '/bff/logout?sid=session-2' },
+];
+
 export const alice: Caller = { callerId: '1', name: 'Alice Smith', canApprove: false };
 export const bob: Caller = { callerId: '2', name: 'Bob Smith', canApprove: true };
 
