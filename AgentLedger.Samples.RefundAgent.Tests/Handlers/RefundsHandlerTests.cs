@@ -853,6 +853,24 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.Waiting);
     }
 
+    // A body that leaves the decision out is not finished. Read as a no, it would end the refund for
+    // good, under the name of an approver who said no such thing.
+    [Fact]
+    public async Task DecideRefundAsync_GivenABodyWithoutTheDecision_ShouldReturnBadRequestAndLeaveTheRunWaiting()
+    {
+        // Arrange
+        var runId = await CreateRefundAsync(_factory.CreateClient(TestTokens.Alice), LargeRefundText);
+        await _factory.ResumeAsync(runId);
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{runId}/approval", new { Comment = "Fine." }, TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.Waiting);
+    }
+
     // A rejection must end the refund without paying it, and say who rejected it.
     [Fact]
     public async Task DecideRefundAsync_GivenARejection_ShouldEndTheRunWithoutARefund()
@@ -1130,6 +1148,24 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
         // Act
         var response = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: false, Reason: reason), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.OutcomeUnknown);
+    }
+
+    // A body that leaves the answer out is not finished. Read as "no charge was made", it would end the
+    // refund as failed, which cannot be taken back, and the payment API has no charge to object with.
+    [Fact]
+    public async Task SettlePaymentAsync_GivenABodyWithoutTheAnswer_ShouldReturnBadRequestAndStaySettleable()
+    {
+        // Arrange
+        _factory.Payments.LosesCharges = true;
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new { Reason = "Still looking." }, TestToken);
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);

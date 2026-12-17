@@ -377,7 +377,7 @@ internal class RefundsHandler : BaseHandler
     /// - The run goes on with the next look of the resumer, within about 10 seconds.
     /// </remarks>
     /// <response code="200">The decision was recorded.</response>
-    /// <response code="400">The comment is longer than 500 characters.</response>
+    /// <response code="400">The body does not say whether the refund is approved, or the comment is longer than 500 characters.</response>
     /// <response code="403">The caller is not an approver, or the refund is their own.</response>
     /// <response code="404">No refund request has the id.</response>
     /// <response code="409">The run does not wait for an approval, or another host holds it.</response>
@@ -433,7 +433,7 @@ internal class RefundsHandler : BaseHandler
     ///   answer is accepted only when it lists none.
     /// </remarks>
     /// <response code="200">The settlement was recorded.</response>
-    /// <response code="400">The settlement names a charge this refund did not make, gives no reason why there is none, or its charge id or reason is longer than 500 characters.</response>
+    /// <response code="400">The body does not say whether the payment was made, names a charge this refund did not make, gives no reason why there is none, or its charge id or reason is longer than 500 characters.</response>
     /// <response code="403">The caller is not an approver, or the refund is their own.</response>
     /// <response code="404">No refund request has the id.</response>
     /// <response code="409">The payment of the run is not unknown, another host holds the run, or the payment API lists a charge for a payment that is said not to be made; <c>chargeId</c> then names it.</response>
