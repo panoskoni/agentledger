@@ -466,11 +466,11 @@ internal sealed class WorkflowContext(
         // passes no token to a step can still be stopped.
         using var stepCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellationToken, cancellationToken);
         var startedAt = timeProvider.GetUtcNow();
-        TResult result;
         string resultJson;
 
         try
         {
+            TResult result;
             if (budget is null)
             {
                 result = await action(stepCancellation.Token);
@@ -481,11 +481,9 @@ internal sealed class WorkflowContext(
                 result = await pipeline.ExecuteAsync(async token => await WaitForCallAsync(action(token), token), stepCancellation.Token);
             }
 
-            // Inside the try, because a result that cannot be stored or read back fails the step the
-            // same way on every attempt. The step returns the result as the journal reads it back,
-            // so the workflow sees the same values and types on the first attempt as on a replay.
+            // Inside the try, because a result that cannot be stored fails the step the same way on
+            // every attempt.
             resultJson = JournalSerializer.Serialize(result, jsonOptions);
-            result = JournalSerializer.Deserialize<TResult>(resultJson, $"step '{slot.Name}' of run {RunId}", jsonOptions);
         }
         catch (Exception exception) when (IsCutOff())
         {
@@ -514,7 +512,11 @@ internal sealed class WorkflowContext(
         var completed = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Completed, ResultJson = resultJson, StartedAt = startedAt, CompletedAt = timeProvider.GetUtcNow() };
         await JournalWriter.WriteAsync(() => journal.AppendStepAsync(completed, fencingToken, CancellationToken.None), $"step '{slot.Name}' of run {RunId}");
 
-        return result;
+        // The step returns the result as the journal reads it back, so the workflow sees the same
+        // values and types on the first attempt as on a replay. Read after the record, because the
+        // work is done: a result that cannot be read back is a mistake in its type, so the run stays
+        // running with the result in the journal and goes on once the type is fixed.
+        return JournalSerializer.Deserialize<TResult>(resultJson, $"step '{slot.Name}' of run {RunId}", jsonOptions);
     }
 
     // Calls a tool that is not safe to retry. The started record goes into the journal before the
@@ -657,14 +659,9 @@ internal sealed class WorkflowContext(
     private async Task<TOutput> CompleteWithOutputAsync<TOutput>(StepSlot slot, TOutput output, DateTimeOffset startedAt)
     {
         string outputJson;
-        TOutput recordedOutput;
         try
         {
             outputJson = JournalSerializer.Serialize(output);
-
-            // The output as the journal reads it back, so the workflow sees the same values and
-            // types on the first attempt as on a replay.
-            recordedOutput = JournalSerializer.Deserialize<TOutput>(outputJson, $"the output of step '{slot.Name}' of run {RunId}");
         }
         catch (Exception exception)
         {
@@ -677,7 +674,10 @@ internal sealed class WorkflowContext(
 
         await CompleteAsync<TOutput>(slot, StepStatus.Completed, outputJson, error: null, startedAt);
 
-        return recordedOutput;
+        // The output as the journal reads it back, as for every step. One that cannot be read back is
+        // no unknown outcome: the call took effect and the journal says what it did. The run stays
+        // running, never calls the tool again, and goes on once the output type can read the record.
+        return JournalSerializer.Deserialize<TOutput>(outputJson, $"the output of step '{slot.Name}' of run {RunId}");
     }
 
     // CancellationToken.None, because the outcome of a call must be recorded even when the host is

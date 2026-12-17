@@ -52,10 +52,11 @@ internal static class JournalSerializer
     }
 
     /// <summary>
-    /// Reads a recorded value as <typeparamref name="T"/>; a missing value reads as the default.
+    /// Reads a recorded value as <typeparamref name="T"/>. Every failure, a missing value included,
+    /// is <c>AGLC0202-01</c>, so a value the code cannot read never looks like a failure of the
+    /// workflow.
     /// </summary>
     /// <remarks>
-    /// Only a value that no longer fits the type fails, such as text where a number was recorded.
     /// System.Text.Json skips properties it does not know and leaves missing ones at their default,
     /// so a renamed or removed property reads as its default without an error.
     /// </remarks>
@@ -66,18 +67,21 @@ internal static class JournalSerializer
     {
         if (json is null)
         {
-            return default!;
+            // A value of null is stored as the text "null", so there is nothing to read here.
+            throw new AgentLedgerException(ErrorCodes.StepResultUnreadable, $"The journal holds no value for {description}.");
         }
 
         try
         {
             return JsonSerializer.Deserialize<T>(json, options ?? s_options)!;
         }
-        catch (JsonException exception)
+        catch (Exception exception)
         {
+            // Not only a JsonException: an interface or a type with two constructors throws a
+            // NotSupportedException, and a constructor that refuses the value throws what it likes.
             throw new AgentLedgerException(
                 ErrorCodes.StepResultUnreadable,
-                $"The recorded value of {description} cannot be read as {typeof(T).Name}; the type probably changed after the run started.",
+                $"The JSON of {description} cannot be read as {typeof(T).Name}: the type changed after the value was recorded, or it cannot be read back from JSON at all. The inner exception names the cause.",
                 exception);
         }
     }

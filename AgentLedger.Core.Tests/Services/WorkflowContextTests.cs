@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
@@ -255,6 +256,93 @@ public class WorkflowContextTests
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeAsync(runId, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+    }
+
+    // The work of the step is done, only its type cannot be read back from JSON. Failing the run
+    // would lose the work for good, so the result stays in the journal and the run goes on once the
+    // type is fixed, without running the step again.
+    [Fact]
+    public async Task StepAsync_GivenAResultThatCannotBeReadBack_ShouldKeepItAndGoOnOnceTheTypeIsFixed()
+    {
+        // Arrange
+        var lookups = 0;
+        var workflow = new DelegateWorkflow<string, string>("looking-up", async (context, input, token) =>
+        {
+            _lastRunId = context.RunId;
+            return (await context.StepAsync<IOrder>("look-up-order", _ =>
+            {
+                lookups++;
+                return Task.FromResult<IOrder>(new Order(input));
+            }, token)).OrderId;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, "order-1", TestToken));
+        var status = (await _journal.GetRunAsync(_lastRunId, TestToken)).ShouldNotBeNull().Status;
+        var step = (await _journal.GetStepsAsync(_lastRunId, TestToken)).ShouldHaveSingleItem();
+        _catalog.Add(new DelegateWorkflow<string, string>("looking-up", async (context, input, token) =>
+            (await context.StepAsync("look-up-order", _ =>
+            {
+                lookups++;
+                return Task.FromResult(new Order(input));
+            }, token)).OrderId));
+        var run = await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        status.ShouldBe(RunStatus.Running);
+        step.Status.ShouldBe(StepStatus.Completed);
+        step.ResultJson.ShouldBe("""{"OrderId":"order-1"}""");
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("order-1"));
+        lookups.ShouldBe(1);
+    }
+
+    // A workflow that catches everything around a step must not complete its run with a value it made
+    // up for the one it could not read.
+    [Fact]
+    public async Task StepAsync_WhenTheWorkflowCatchesAnUnreadableResult_ShouldKeepTheRunRunning()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<string, string>("guessing", async (context, input, token) =>
+        {
+            _lastRunId = context.RunId;
+            try
+            {
+                return (await context.StepAsync<IOrder>("look-up-order", _ => Task.FromResult<IOrder>(new Order(input)), token)).OrderId;
+            }
+            catch (Exception)
+            {
+                return "unknown";
+            }
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, "order-1", TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        (await _journal.GetRunAsync(_lastRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // A completed step always has a value, also when it is the text null. One without a value comes
+    // from a store that lost it, and must not read as 0 or as an empty order.
+    [Fact]
+    public async Task StepAsync_GivenACompletedStepWithoutAValue_ShouldThrowStepResultUnreadable()
+    {
+        // Arrange
+        var runId = Guid.CreateVersion7(s_startTime);
+        await _journal.CreateRunAsync(new WorkflowRun { RunId = runId, WorkflowName = "typed", InputJson = "1", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime }, cancellationToken: TestToken);
+        await _journal.AppendStepAsync(new StepRecord { RunId = runId, Sequence = 0, Name = "count-orders", Status = StepStatus.Completed, StartedAt = s_startTime, CompletedAt = s_startTime }, fencingToken: 0, TestToken);
+        _catalog.Add(new DelegateWorkflow<int, int>("typed", async (context, _, token) =>
+            await context.StepAsync("count-orders", _ => Task.FromResult(42), token)));
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeAsync(runId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
     }
 
     // A workflow that caught a store failure must not go on with its next step: the step before it
@@ -692,6 +780,42 @@ public class WorkflowContextTests
         run.Error.ShouldNotBeNull().Message.ShouldContain("took effect");
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().Status.ShouldBe(StepStatus.OutcomeUnknown);
         calls.ShouldBe(1);
+    }
+
+    // The call answered and its output is in the journal, so its outcome is known: no person has to
+    // settle it, and the tool must never be called again, whatever the type of the output can read.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CallToolAsync_GivenAnOutputThatCannotBeReadBack_ShouldRecordItAndNeverCallAgain(bool foundByTheCheck)
+    {
+        // Arrange
+        var tool = new OrderTool<IOrder>(orderId => new Order(orderId)) { LosesItsAnswer = foundByTheCheck };
+        var workflow = new DelegateWorkflow<string, string>("creating", async (context, input, token) =>
+        {
+            _lastRunId = context.RunId;
+            return (await context.CallToolAsync(tool, input, token)).OrderId;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, "order-1", TestToken));
+        var status = (await _journal.GetRunAsync(_lastRunId, TestToken)).ShouldNotBeNull().Status;
+        var step = (await _journal.GetStepsAsync(_lastRunId, TestToken)).ShouldHaveSingleItem();
+        var resumeException = await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeAsync(_lastRunId, TestToken));
+        var fixedTool = new OrderTool<Order>(orderId => new Order(orderId));
+        _catalog.Add(new DelegateWorkflow<string, string>("creating", async (context, input, token) => (await context.CallToolAsync(fixedTool, input, token)).OrderId));
+        var run = await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        resumeException.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        status.ShouldBe(RunStatus.Running);
+        step.Status.ShouldBe(StepStatus.Completed);
+        step.ResultJson.ShouldBe("""{"OrderId":"order-1"}""");
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe(JsonSerializer.Serialize("order-1"));
+        (tool.Calls + fixedTool.Calls).ShouldBe(1);
     }
 
     // A call that hangs would keep a run busy for ever; the timeout of the budget ends it, and for
@@ -1340,6 +1464,40 @@ public class WorkflowContextTests
         public string OrderId { get; } = orderId;
 
         public OrderNode? Next { get; set; }
+    }
+
+    // JSON writes a value of this type, but cannot create one when it reads it back.
+    private interface IOrder
+    {
+        string OrderId { get; }
+    }
+
+    private sealed record Order(string OrderId) : IOrder;
+
+    // Creates an order once. A call that loses its answer times out, and the check finds the order.
+    private sealed class OrderTool<TOrder>(Func<string, TOrder> create) : ICheckableTool<string, TOrder>
+    {
+        public string Name => "create-order";
+
+        public ToolPolicy Policy => ToolPolicy.Checkable;
+
+        public bool LosesItsAnswer { get; init; }
+
+        public int Calls { get; private set; }
+
+        public Task<TOrder> InvokeAsync(string input, ToolCall call, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+
+            return LosesItsAnswer
+                ? throw new TimeoutException("The shop did not answer in time.")
+                : Task.FromResult(create(input));
+        }
+
+        public Task<ToolCheck<TOrder>> CheckAsync(string input, ToolCall call, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<ToolCheck<TOrder>>(new ToolCheck<TOrder>.Done(create(input)));
+        }
     }
 
     // For the tests that move the clock by the whole timeout of a call at once: the timeout is as long
