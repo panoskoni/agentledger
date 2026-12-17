@@ -184,7 +184,8 @@ public class WorkflowContextTests
         _catalog.Add(workflow);
 
         // Act
-        await _sut.StartAsync(workflow, 1, host.Token);
+        // The host stopped, so the run stays running although its last step finished.
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.StartAsync(workflow, 1, host.Token));
 
         // Assert
         stoppedWithTheRun.ShouldBeTrue();
@@ -252,6 +253,42 @@ public class WorkflowContextTests
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeAsync(runId, TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+    }
+
+    // A workflow that caught a store failure must not go on with its next step: the step before it
+    // is missing from the journal, so a resume would read the next one in its place.
+    [Fact]
+    public async Task StepAsync_AfterTheWorkflowCaughtAStoreFailure_ShouldNotRunTheNextStep()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextAppendOf("reserve-stock");
+        var sut = new WorkflowRunner(journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+        var runId = Guid.Empty;
+        var mailsSent = 0;
+        var workflow = new DelegateWorkflow<int, int>("catching", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            try
+            {
+                await context.StepAsync("reserve-stock", _ => Task.CompletedTask, token);
+            }
+            catch (AgentLedgerException)
+            {
+                // The workflow takes it for a failed step and goes on.
+            }
+
+            return await context.StepAsync("send-mail", _ => Task.FromResult(++mailsSent), token);
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(workflow, 1, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        mailsSent.ShouldBe(0);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
     }
 
     #endregion
@@ -919,6 +956,54 @@ public class WorkflowContextTests
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, "order-1", TestToken));
         exception.ErrorCode.ShouldBe(ErrorCodes.ToolCheckMissing);
+    }
+
+    // A tool or a chat client that breaks the rules is a mistake in the code, which a deployment
+    // fixes. A workflow that catches everything must not complete the run with a fallback first.
+    [Theory]
+    [InlineData(ErrorCodes.ToolPolicyInvalid)]
+    [InlineData(ErrorCodes.ToolCheckMissing)]
+    [InlineData(ErrorCodes.ChatClientInvokesFunctions)]
+    public async Task CallToolAsync_WhenTheWorkflowCatchesAMistakeInItsCode_ShouldKeepTheRunRunning(string errorCode)
+    {
+        // Arrange
+        using var functionInvokingClient = new FunctionInvokingChatClient(new FakeChatClient());
+        var retriedPayment = new FakePaymentTool(ToolPolicy.NeverRetried with { Budget = s_quickBudget });
+        var paymentWithoutACheck = new DelegateTool<PaymentRequest, PaymentReceipt>("charge-card", ToolPolicy.Checkable, (_, _, _) => throw new InvalidOperationException("Never called."));
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<PaymentRequest, string>("falling-back", async (context, input, token) =>
+        {
+            runId = context.RunId;
+            try
+            {
+                switch (errorCode)
+                {
+                    case ErrorCodes.ToolPolicyInvalid:
+                        await context.CallToolAsync(retriedPayment, input, token);
+                        break;
+                    case ErrorCodes.ToolCheckMissing:
+                        await context.CallToolAsync(paymentWithoutACheck, input, token);
+                        break;
+                    default:
+                        await context.CallModelAsync("read-request", functionInvokingClient, [new ChatMessage(ChatRole.User, "Refund order-1.")], cancellationToken: token);
+                        break;
+                }
+
+                return "called";
+            }
+            catch (Exception)
+            {
+                return "fallback";
+            }
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, s_payment, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(errorCode);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
     }
 
     #endregion

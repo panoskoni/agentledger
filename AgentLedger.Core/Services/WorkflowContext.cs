@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
@@ -97,7 +98,7 @@ internal sealed class WorkflowContext(
     {
         ValidateStepName(name);
         ArgumentNullException.ThrowIfNull(tool);
-        ValidatePolicy(tool);
+        RememberingAStop(() => ValidatePolicy(tool));
 
         if (tool.Policy.Safety is not ToolSafety.SafeToRetry)
         {
@@ -137,8 +138,11 @@ internal sealed class WorkflowContext(
         ArgumentNullException.ThrowIfNull(messages);
 
         var modelBudget = budget ?? RetryBudget.ModelCall;
-        RetryPipelines.Validate(modelBudget, $"The budget of model call '{name}'");
-        EnsureNoFunctionInvocation(chatClient, name);
+        RememberingAStop(() =>
+        {
+            RetryPipelines.Validate(modelBudget, $"The budget of model call '{name}'");
+            EnsureNoFunctionInvocation(chatClient, name);
+        });
 
         // Copied once, so every attempt sends the same messages, even when the caller changes its
         // list in the meantime.
@@ -208,6 +212,25 @@ internal sealed class WorkflowContext(
         if (Suspension is { } suspension)
         {
             throw new WorkflowSuspendedException(suspension.StepName, suspension.WaitUntil);
+        }
+    }
+
+    /// <summary>
+    /// What cut this execution off, if anything: a host that stops, a lost lease, a journal that
+    /// does not match the code, a store that fails, or a tool or chat client that breaks the rules.
+    /// Once it happened the run stays running, whatever the workflow does with the exception.
+    /// </summary>
+    public Exception? Stop { get; private set; }
+
+    /// <summary>
+    /// Throws what cut this execution off, so a workflow that caught it and returned does not
+    /// complete its run with the value it fell back to.
+    /// </summary>
+    public void ThrowIfStopped()
+    {
+        if (Stop is { } stop)
+        {
+            ExceptionDispatchInfo.Throw(stop);
         }
     }
 
@@ -344,6 +367,10 @@ internal sealed class WorkflowContext(
             ThrowIfAnOutcomeIsUnknown();
             ThrowIfSuspended();
 
+            // Nor may it go on after it was cut off: the next step would take the place of one that
+            // never ran.
+            ThrowIfStopped();
+
             var stepName = NextStepName(name);
             var sequence = _nextSequence++;
             var recorded = sequence < recordedSteps.Count ? recordedSteps[sequence] : null;
@@ -361,6 +388,13 @@ internal sealed class WorkflowContext(
             }
 
             return await run(new StepSlot(sequence, stepName, recorded));
+        }
+        catch (Exception exception) when (exception is AgentLedgerException || (exception is OperationCanceledException && runCancellationToken.IsCancellationRequested))
+        {
+            // A step that failed throws StepFailedException, which the workflow may handle; these
+            // say nothing about the step, so the workflow cannot decide anything with them.
+            Stop ??= exception;
+            throw;
         }
         finally
         {
@@ -695,6 +729,21 @@ internal sealed class WorkflowContext(
         await JournalWriter.WriteAsync(() => journal.AppendStepAsync(waiting, fencingToken, CancellationToken.None), $"the approval '{slot.Name}' of run {RunId}");
 
         throw Suspend(slot.Name, now + expiresAfter);
+    }
+
+    // Runs a check that comes before the step takes a position. A mistake it finds in a tool or a
+    // chat client needs new code, so the run stays running even when the workflow catches it.
+    private void RememberingAStop(Action check)
+    {
+        try
+        {
+            check();
+        }
+        catch (AgentLedgerException exception)
+        {
+            Stop ??= exception;
+            throw;
+        }
     }
 
     private WorkflowSuspendedException Suspend(string stepName, DateTimeOffset waitUntil)

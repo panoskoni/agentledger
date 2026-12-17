@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
@@ -696,6 +697,12 @@ public class WorkflowRunner : IWorkflowRunner
             var output = await workflow.RunAsync(context, input, cancellationToken);
             context.ThrowIfAnOutcomeIsUnknown();
             context.ThrowIfSuspended();
+            context.ThrowIfStopped();
+
+            // A workflow can also look at its token between two steps and return early. Nobody can
+            // tell that from a workflow that finished in the same moment, so neither is stored as
+            // completed: the next resume replays the steps and stores the outcome then.
+            cancellationToken.ThrowIfCancellationRequested();
             context.EnsureEveryRecordedStepWasReplayed();
 
             finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), WaitUntil = null, UpdatedAt = _timeProvider.GetUtcNow() };
@@ -730,6 +737,15 @@ public class WorkflowRunner : IWorkflowRunner
             // the suspension, so a workflow that caught the exception still ends here.
             finished = run with { Status = RunStatus.Waiting, WaitUntil = suspension.WaitUntil, UpdatedAt = _timeProvider.GetUtcNow() };
             failure = suspension;
+        }
+        catch (Exception exception) when (exception is not AgentLedgerException && context.Stop is { } stop)
+        {
+            // The workflow wrapped what cut it off, or threw something else because of it. That is
+            // no failure of the workflow, so the run stays running, as it does when the exception
+            // passes through.
+            _logger.LogWarning(exception, "Run {RunId} of workflow {WorkflowName} was cut off and stays running; its workflow answered with another exception.", run.RunId, run.WorkflowName);
+            ExceptionDispatchInfo.Throw(stop);
+            throw;
         }
         catch (Exception exception) when (exception is not AgentLedgerException)
         {

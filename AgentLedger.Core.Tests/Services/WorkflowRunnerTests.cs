@@ -157,6 +157,115 @@ public class WorkflowRunnerTests
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
     }
 
+    // A workflow that catches everything around a step would turn a stopping host into a finished
+    // run with a fallback value, and nobody would ever do the work.
+    [Fact]
+    public async Task StartAsync_WhenAWorkflowCatchesTheStopOfItsStep_ShouldKeepTheRunRunning()
+    {
+        // Arrange
+        using var host = new CancellationTokenSource();
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, string>("giving-up", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            try
+            {
+                return await context.StepAsync<string>("call-tool", stepToken =>
+                {
+                    host.Cancel();
+                    stepToken.ThrowIfCancellationRequested();
+                    return Task.FromResult("done");
+                }, token);
+            }
+            catch (Exception)
+            {
+                return "gave up";
+            }
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(() => sut.StartAsync(workflow, 1, host.Token));
+
+        // Assert
+        var run = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Running);
+        run.OutputJson.ShouldBeNull();
+    }
+
+    // A workflow that looks at its token between two steps returns a partial result when the host
+    // stops; stored as completed, the rest of the work would be lost. The resume must do the rest.
+    [Fact]
+    public async Task StartAsync_WhenAWorkflowReturnsEarlyOnAStop_ShouldKeepTheRunRunningAndFinishItOnResume()
+    {
+        // Arrange
+        using var host = new CancellationTokenSource();
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("batch", async (context, count, token) =>
+        {
+            runId = context.RunId;
+            var processed = 0;
+            while (processed < count && !token.IsCancellationRequested)
+            {
+                var index = processed;
+                await context.StepAsync($"item-{index}", _ =>
+                {
+                    _counter.Increment(index);
+                    host.Cancel();
+                    return Task.CompletedTask;
+                }, token);
+                processed++;
+            }
+
+            return processed;
+        });
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(() => sut.StartAsync(workflow, 3, host.Token));
+        var afterTheStop = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        var run = await sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        afterTheStop.Status.ShouldBe(RunStatus.Running);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("3");
+        Enumerable.Range(0, 3).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // A workflow that wraps a store failure in an exception of its own must not fail the run for
+    // good: the database was gone for a moment, and the workflow did nothing wrong.
+    [Fact]
+    public async Task StartAsync_WhenAWorkflowWrapsAStoreFailure_ShouldThrowJournalWriteFailedAndKeepTheRunRunning()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailNextAppendOf("look-up-order");
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("wrapping", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            try
+            {
+                return await context.StepAsync("look-up-order", _ => Task.FromResult(1), token);
+            }
+            catch (Exception exception)
+            {
+                throw new InvalidOperationException("The order could not be looked up.", exception);
+            }
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var thrown = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner(journal).StartAsync(workflow, 1, TestToken));
+
+        // Assert
+        thrown.ErrorCode.ShouldBe(ErrorCodes.JournalWriteFailed);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
     // A run that ended must be free at once, so nobody waits for its lease to expire.
     [Fact]
     public async Task StartAsync_WhenTheRunEnds_ShouldReleaseItsLease()
