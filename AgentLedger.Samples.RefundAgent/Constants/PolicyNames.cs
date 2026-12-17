@@ -6,12 +6,13 @@ namespace AgentLedger.Samples.RefundAgent.Constants;
 internal static class PolicyNames
 {
     /// <summary>
-    /// A valid access token with the scope <c>api</c>; every refund endpoint needs it.
+    /// A valid access token with the scope <c>api</c>, issued to a client of
+    /// <c>Authentication:AllowedClients</c>; every refund endpoint needs it.
     /// </summary>
     public const string RefundsApi = "refunds-api";
 
     /// <summary>
-    /// A caller named in <c>Refunds:Approvers</c>.
+    /// A user named in <c>Refunds:Approvers</c>.
     /// </summary>
     public const string Approver = "approver";
 }

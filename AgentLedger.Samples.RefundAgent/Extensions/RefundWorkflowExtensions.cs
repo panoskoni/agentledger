@@ -1,4 +1,5 @@
 using System.ClientModel;
+using AgentLedger.Samples.RefundAgent.Models;
 using AgentLedger.Samples.RefundAgent.Options;
 using AgentLedger.Samples.RefundAgent.Services;
 using AgentLedger.Samples.RefundAgent.Tools;
@@ -18,7 +19,10 @@ internal static class RefundWorkflowExtensions
         var modelOptions = configuration.GetSection(ModelOptions.SectionName).Get<ModelOptions>() ?? new ModelOptions();
         var paymentsOptions = configuration.GetSection(PaymentsOptions.SectionName).Get<PaymentsOptions>() ?? new PaymentsOptions();
 
-        services.AddSingleton(configuration.GetSection(RefundOptions.SectionName).Get<RefundOptions>() ?? new RefundOptions());
+        var refundOptions = configuration.GetSection(RefundOptions.SectionName).Get<RefundOptions>() ?? new RefundOptions();
+        ValidateApprovers(refundOptions);
+
+        services.AddSingleton(refundOptions);
         services.AddSingleton(configuration.GetSection(DemoOptions.SectionName).Get<DemoOptions>() ?? new DemoOptions());
         services.AddSingleton<OrderCatalog>();
         services.AddSingleton<CrashDemo>();
@@ -31,6 +35,22 @@ internal static class RefundWorkflowExtensions
         services.AddChatClient(_ => CreateModel(modelOptions)).UseOpenTelemetry();
 
         return services;
+    }
+
+    // An approval is the decision of a person; a machine that gives it turns it into a formality. The
+    // host refuses to start instead of ignoring the entry, so nobody counts on an approver who can
+    // never approve.
+    private static void ValidateApprovers(RefundOptions options)
+    {
+        for (var i = 0; i < options.Approvers.Length; i++)
+        {
+            var approver = options.Approvers[i];
+            if (string.IsNullOrWhiteSpace(approver) || approver.StartsWith(Caller.ClientPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"{RefundOptions.SectionName}:{nameof(options.Approvers)}:{i} is '{approver}', but an approver must be a user, named by the sub of their access token. A machine cannot approve refunds.");
+            }
+        }
     }
 
     private static IChatClient CreateModel(ModelOptions options)

@@ -625,6 +625,25 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.Waiting);
     }
 
+    // Where the provider gives a machine its client id as the subject, the startup check cannot tell
+    // the entry from a user; the token can.
+    [Fact]
+    public async Task DecideRefundAsync_GivenAMachineNamedAsApproverByItsSubject_ShouldReturnForbidden()
+    {
+        // Arrange
+        await using var factory = _factory.WithWebHostBuilder(builder => builder.UseSetting("Refunds:Approvers:1", "refund-importer"));
+        var machine = factory.CreateClient();
+        machine.DefaultRequestHeaders.Authorization = new("Bearer", TestTokens.Create(new TestCaller("refund-importer", "Refund importer", "refund-importer")));
+
+        // Act
+        var response = await machine.PostAsJsonAsync($"/refunds/{s_unknownRunId}/approval", new DecideRefundRequest(Approved: true, Comment: null), TestToken);
+        var caller = await GetAsync<CallerResponse>(machine, "/refunds/me");
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        caller.ShouldBe(new CallerResponse("client:refund-importer", "Refund importer", CanApprove: false));
+    }
+
     // The comment goes into the journal, so its size is capped like the text of a refund.
     [Fact]
     public async Task DecideRefundAsync_GivenACommentLongerThanTheCap_ShouldReturnBadRequestAndLeaveTheRunWaiting()

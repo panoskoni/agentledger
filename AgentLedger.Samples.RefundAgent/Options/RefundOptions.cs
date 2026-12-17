@@ -19,9 +19,9 @@ public sealed class RefundOptions
     public TimeSpan ApprovalExpiresAfter { get; init; } = TimeSpan.FromDays(1);
 
     /// <summary>
-    /// The callers who may see every refund, approve or reject refunds and settle unknown payments:
-    /// the <c>sub</c> of a user, or <c>client:</c> and the <c>client_id</c> of a machine caller.
-    /// Nobody by default.
+    /// The users who may see every refund, approve or reject refunds and settle unknown payments, by
+    /// their <c>sub</c>. Nobody by default. Approving is a decision of a person, so the host does not
+    /// start when this names a machine, <c>client:</c> and a <c>client_id</c>.
     /// </summary>
     public string[] Approvers { get; init; } = [];
 }
