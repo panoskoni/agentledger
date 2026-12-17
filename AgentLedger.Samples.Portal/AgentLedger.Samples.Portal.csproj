@@ -21,6 +21,9 @@
     <PackageReference Include="Duende.BFF.Yarp" Version="4.3.4" />
     <PackageReference Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore" Version="11.0.1" />
     <PackageReference Include="Microsoft.AspNetCore.SpaProxy" Version="11.0.1" />
+    <!-- The Npgsql provider asks for EF Core 11.0.0 only; this brings its latest patch, also to the
+         tests, in step with the Design package below. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
     <!-- Only the dotnet-ef tool uses it, to create the migrations of the portal database. -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1">
@@ -35,6 +38,11 @@
     <Content Remove="$(SpaRoot)**" />
     <None Remove="$(SpaRoot)**" />
     <None Include="$(SpaRoot)**" Exclude="$(SpaRoot)node_modules\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The DTOs and the registration are internal; the tests read the responses as the same DTOs. -->
+    <InternalsVisibleTo Include="AgentLedger.Samples.Portal.Tests" />
   </ItemGroup>
 
 </Project>
