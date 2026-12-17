@@ -15,6 +15,9 @@ public sealed class ChargesHandlerTests : IAsyncDisposable
     // What the late answer of appsettings.json waits; longer than the 5 seconds the refund agent does.
     private static readonly TimeSpan s_lateAnswerDelay = TimeSpan.FromSeconds(15);
 
+    // How long the charge of an unanswered order cannot be looked up, by default.
+    private static readonly TimeSpan s_lookupOutage = TimeSpan.FromSeconds(60);
+
     private readonly FakePaymentsFactory _onTime = new(lateAnswerProbability: 0);
     private readonly FakePaymentsFactory _late = new(lateAnswerProbability: 1);
 
@@ -107,6 +110,25 @@ public sealed class ChargesHandlerTests : IAsyncDisposable
         _late.TimeProvider.FirstWait.IsCompleted.ShouldBeFalse();
     }
 
+    // The demo of an unknown payment needs the lost answer every time, not in 30% of the charges.
+    [Fact]
+    public async Task CreateChargeAsync_GivenAnUnansweredOrder_ShouldAnswerLateWhateverTheProbability()
+    {
+        // Arrange
+        var client = _onTime.CreateClient();
+
+        // Act
+        var pending = ChargeAsync(client, FakePaymentsFactory.UnansweredOrderId, cancellationToken: TestToken);
+        var delay = await _onTime.TimeProvider.FirstWait.WaitAsync(TestToken);
+        var answeredEarly = pending.IsCompleted;
+        _onTime.TimeProvider.Advance(delay);
+
+        // Assert
+        delay.ShouldBe(s_lateAnswerDelay);
+        answeredEarly.ShouldBeFalse();
+        (await pending).StatusCode.ShouldBe(HttpStatusCode.Created);
+    }
+
     // The API must not deduplicate, or a refund paid twice would look like one paid once and the
     // crash demo would pass without proving anything.
     [Fact]
@@ -167,6 +189,53 @@ public sealed class ChargesHandlerTests : IAsyncDisposable
         // Assert
         ofTheKey.ShouldHaveSingleItem().OrderId.ShouldBe(OrderId);
         all.ShouldNotBeNull().Select(charge => charge.OrderId).ShouldBe([OrderId, "order-1003"]);
+    }
+
+    // An empty list during the outage would tell the refund agent that nothing was charged, and it
+    // would end the refund as failed although the money moved. Once the outage is over, an approver
+    // must find the charge, by its key and by its id.
+    [Fact]
+    public async Task GetChargesAsync_GivenAnUnansweredOrder_ShouldFailUntilTheOutageIsOver()
+    {
+        // Arrange
+        var client = _onTime.CreateClient();
+        var pending = ChargeAsync(client, FakePaymentsFactory.UnansweredOrderId, cancellationToken: TestToken);
+        _onTime.TimeProvider.Advance(await _onTime.TimeProvider.FirstWait.WaitAsync(TestToken));
+        var charge = (await (await pending).Content.ReadFromJsonAsync<ChargeResponse>(TestToken)).ShouldNotBeNull();
+        var ofTheKey = $"/charges?idempotencyKey={Uri.EscapeDataString(IdempotencyKey)}";
+
+        // Act
+        _onTime.TimeProvider.Advance(s_lookupOutage - s_lateAnswerDelay - TimeSpan.FromMilliseconds(1));
+        var byKeyDuring = await client.GetAsync(ofTheKey, TestToken);
+        var byIdDuring = await client.GetAsync($"/charges/{charge.ChargeId}", TestToken);
+        _onTime.TimeProvider.Advance(TimeSpan.FromMilliseconds(1));
+        var byKeyAfter = await GetChargesAsync(client);
+        var byIdAfter = await client.GetFromJsonAsync<ChargeResponse>($"/charges/{charge.ChargeId}", TestToken);
+
+        // Assert
+        byKeyDuring.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        byIdDuring.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        byKeyAfter.ShouldBe([charge]);
+        byIdAfter.ShouldBe(charge);
+    }
+
+    // The outage belongs to one charge; the checks of the other refunds, the crash demo's among them,
+    // must go on meanwhile.
+    [Fact]
+    public async Task GetChargesAsync_GivenTheOutageOfAnotherCharge_ShouldStillAnswer()
+    {
+        // Arrange
+        var client = _onTime.CreateClient();
+        var pending = ChargeAsync(client, FakePaymentsFactory.UnansweredOrderId, idempotencyKey: "run-2:pay-refund", cancellationToken: TestToken);
+        _onTime.TimeProvider.Advance(await _onTime.TimeProvider.FirstWait.WaitAsync(TestToken));
+        await pending;
+        await ChargeAsync(client, OrderId, cancellationToken: TestToken);
+
+        // Act
+        var charges = await GetChargesAsync(client);
+
+        // Assert
+        charges.ShouldHaveSingleItem().OrderId.ShouldBe(OrderId);
     }
 
     #endregion

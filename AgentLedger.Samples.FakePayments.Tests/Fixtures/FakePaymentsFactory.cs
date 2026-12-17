@@ -22,6 +22,11 @@ internal sealed class FakePaymentsFactory(int lateAnswerProbability) : WebApplic
     /// </summary>
     public const string OnTimeOrderId = "order-1002";
 
+    /// <summary>
+    /// An order the API is configured to leave without an answer, like the one of the settlement demo.
+    /// </summary>
+    public const string UnansweredOrderId = "order-1004";
+
     public SignallingTimeProvider TimeProvider { get; } = new(s_startTime);
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -30,9 +35,10 @@ internal sealed class FakePaymentsFactory(int lateAnswerProbability) : WebApplic
         builder.UseSetting("Logging:LogLevel:Default", nameof(LogLevel.Warning));
 
         // Through the keys compose and appsettings.json set, so a renamed key or a broken binding
-        // fails the tests. The delay stays the one of appsettings.json.
+        // fails the tests. The delay stays the one of appsettings.json, the outage the default.
         builder.UseSetting("FakePayments:LateAnswerProbability", $"{lateAnswerProbability}");
         builder.UseSetting("FakePayments:OnTimeOrders:0", OnTimeOrderId);
+        builder.UseSetting("FakePayments:UnansweredOrders:0", UnansweredOrderId);
         builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(TimeProvider));
     }
 }

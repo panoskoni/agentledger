@@ -27,12 +27,14 @@ internal class ChargesHandler : BaseHandler
 
         group.MapGet(string.Empty, GetChargesAsync)
             .WithName(nameof(GetChargesAsync))
-            .Produces<IReadOnlyList<ChargeResponse>>(StatusCodes.Status200OK);
+            .Produces<IReadOnlyList<ChargeResponse>>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
         group.MapGet("{chargeId}", GetChargeAsync)
             .WithName(nameof(GetChargeAsync))
             .Produces<ChargeResponse>(StatusCodes.Status200OK)
-            .Produces(StatusCodes.Status404NotFound);
+            .Produces(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
     }
 
     #endregion
@@ -47,7 +49,8 @@ internal class ChargesHandler : BaseHandler
     ///   while the caller saw a timeout: the case a checkable tool settles with its check.
     /// - Every call is a new charge; the idempotency key is stored so a caller can look its charges
     ///   up, but it does not stop a second charge.
-    /// - The orders named in <c>FakePayments:OnTimeOrders</c> are always answered on time.
+    /// - The orders named in <c>FakePayments:OnTimeOrders</c> are always answered on time, and those in
+    ///   <c>FakePayments:UnansweredOrders</c> always late.
     /// </remarks>
     /// <response code="201">The charge was recorded.</response>
     /// <response code="400">The idempotency key or the order is missing, or the amount is not above 0.</response>
@@ -75,8 +78,7 @@ internal class ChargesHandler : BaseHandler
         }
 
         var charge = ledger.Charge(request.OrderId, request.Amount, idempotencyKey);
-        var answersOnTime = options.OnTimeOrders.Contains(request.OrderId, StringComparer.OrdinalIgnoreCase);
-        if (!answersOnTime && Random.Shared.NextDouble() < options.LateAnswerProbability)
+        if (IsAnsweredLate(request.OrderId, options))
         {
             await Task.Delay(options.LateAnswerDelay, timeProvider, cancellationToken);
         }
@@ -90,14 +92,21 @@ internal class ChargesHandler : BaseHandler
     /// <remarks>
     /// - The refund agent checks an unknown outcome with this endpoint.
     /// - The crash demo counts the charges of one refund with it.
+    /// - A fresh charge of an order in <c>FakePayments:UnansweredOrders</c> makes it fail instead of
+    ///   leaving the charge out: an empty list would say that nothing was charged.
     /// </remarks>
     /// <response code="200">The charges, oldest first.</response>
+    /// <response code="503">One of the charges cannot be looked up yet.</response>
     private static Task<IResult> GetChargesAsync(
         [FromQuery] string? idempotencyKey,
         [FromServices] ChargeLedger ledger,
+        [FromServices] FakePaymentsOptions options,
+        [FromServices] TimeProvider timeProvider,
         CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(Results.Ok(ledger.Find(idempotencyKey)));
+        var charges = ledger.Find(idempotencyKey);
+
+        return Task.FromResult(charges.Any(charge => CannotBeLookedUp(charge, options, timeProvider)) ? LookupUnavailable() : Results.Ok(charges));
     }
 
     /// <summary>
@@ -105,13 +114,42 @@ internal class ChargesHandler : BaseHandler
     /// </summary>
     /// <response code="200">The charge.</response>
     /// <response code="404">No charge has the id.</response>
+    /// <response code="503">The charge cannot be looked up yet.</response>
     private static Task<IResult> GetChargeAsync(
         [FromRoute] string chargeId,
         [FromServices] ChargeLedger ledger,
+        [FromServices] FakePaymentsOptions options,
+        [FromServices] TimeProvider timeProvider,
         CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(ledger.FindById(chargeId) is { } charge ? Results.Ok(charge) : Results.NotFound());
+        if (ledger.FindById(chargeId) is not { } charge)
+        {
+            return Task.FromResult(Results.NotFound());
+        }
+
+        return Task.FromResult(CannotBeLookedUp(charge, options, timeProvider) ? LookupUnavailable() : Results.Ok(charge));
     }
 
     #endregion
+
+    private static bool IsAnsweredLate(string orderId, FakePaymentsOptions options)
+    {
+        if (options.UnansweredOrders.Contains(orderId, StringComparer.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return !options.OnTimeOrders.Contains(orderId, StringComparer.OrdinalIgnoreCase) && Random.Shared.NextDouble() < options.LateAnswerProbability;
+    }
+
+    private static bool CannotBeLookedUp(ChargeResponse charge, FakePaymentsOptions options, TimeProvider timeProvider)
+    {
+        return options.UnansweredOrders.Contains(charge.OrderId, StringComparer.OrdinalIgnoreCase)
+            && timeProvider.GetUtcNow() - charge.ChargedAt < options.LookupOutage;
+    }
+
+    private static IResult LookupUnavailable()
+    {
+        return Results.Problem(detail: "The charges cannot be looked up at the moment.", statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
 }

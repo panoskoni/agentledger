@@ -53,6 +53,9 @@ services:
     environment:
       # The charge of the crash demo is always answered on time, so the agent crashes after the answer.
       FakePayments__OnTimeOrders__0: order-1002
+      # The charge of this order gets no answer in time, and its lookups fail for a minute, so the agent
+      # cannot tell whether it paid and an approver settles the payment in the portal.
+      FakePayments__UnansweredOrders__0: order-1004
       OTEL_EXPORTER_OTLP_ENDPOINT: http://dashboard:18889
     ports:
       - "127.0.0.1:8081:8080"
