@@ -5,10 +5,10 @@ import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 
 import { AppProviders } from '../AppProviders';
-import { routes } from '../routes';
+import { routes as appRoutes } from '../routes';
 
 /** Renders the whole app at a path, with a fresh cache and no retries, so failures show at once. */
-export function renderAt(path: string) {
+export function renderAt(path: string, routes = appRoutes) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });

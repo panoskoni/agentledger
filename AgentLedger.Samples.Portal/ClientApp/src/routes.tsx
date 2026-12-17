@@ -1,6 +1,7 @@
 import type { RouteObject } from 'react-router';
 
 import { AppLayout } from './components/AppLayout';
+import { AppError, PageError } from './components/PageError';
 import { RequireSession } from './components/RequireSession';
 import { ApprovalsPage } from './pages/ApprovalsPage';
 import { LandingPage } from './pages/LandingPage';
@@ -12,17 +13,24 @@ import { RefundsPage } from './pages/RefundsPage';
 export const routes: RouteObject[] = [
   {
     element: <AppLayout />,
+    errorElement: <AppError />,
     children: [
-      { index: true, element: <LandingPage /> },
       {
-        element: <RequireSession />,
+        // Inside the frame, so a page that fails to render keeps the navigation around it.
+        errorElement: <PageError />,
         children: [
-          { path: 'refunds', element: <RefundsPage /> },
-          { path: 'refunds/:runId', element: <RefundDetailsPage /> },
-          { path: 'approvals', element: <ApprovalsPage /> },
+          { index: true, element: <LandingPage /> },
+          {
+            element: <RequireSession />,
+            children: [
+              { path: 'refunds', element: <RefundsPage /> },
+              { path: 'refunds/:runId', element: <RefundDetailsPage /> },
+              { path: 'approvals', element: <ApprovalsPage /> },
+            ],
+          },
+          { path: '*', element: <NotFoundPage /> },
         ],
       },
-      { path: '*', element: <NotFoundPage /> },
     ],
   },
 ];

@@ -25,6 +25,9 @@ export const browser = {
   assign(url: string): void {
     window.location.assign(url);
   },
+  reload(): void {
+    window.location.reload();
+  },
   currentPath(): string {
     return `${window.location.pathname}${window.location.search}`;
   },
