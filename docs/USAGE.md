@@ -6,6 +6,7 @@ How to install AgentLedger, write workflows and tools, and run the refund agent 
 - [Installation](#installation)
 - [Runs and resumes](#runs-and-resumes)
 - [The id of a run](#the-id-of-a-run)
+- [Changing a type while runs are unfinished](#changing-a-type-while-runs-are-unfinished)
 - [The PostgreSQL store and the resumer](#the-postgresql-store-and-the-resumer)
 - [Options](#options)
 - [Approvals](#approvals)
@@ -59,6 +60,8 @@ dotnet add package AgentLedger.EntityFrameworkCore --version 0.1.0
 `AgentLedger.Hosting` brings `AgentLedger.Core` and `AgentLedger.Common`; a project that only implements tools or a store references `AgentLedger.Common` alone.
 
 `AgentLedger.EntityFrameworkCore` brings EF Core 11 with `Npgsql.EntityFrameworkCore.PostgreSQL` 11.0.0. A host that still uses EF Core 10 moves to EF Core 11 with it.
+
+Give all AgentLedger packages of a host the same version. Packages of 0.1.0 must not be mixed with later ones: NuGet restores the mix without an error, and the host fails at run time with a `TypeLoadException` or a `MethodAccessException`. A store of your own that was built for 0.1.0 needs the changed `IJournalStore` as well.
 
 ## Runs and resumes
 A workflow is a class whose side effects run in named steps:
@@ -139,6 +142,24 @@ hash[8] = (byte)((hash[8] & 0x3F) | 0x80); // The variant of the standard.
 var runId = new Guid(hash, bigEndian: true);
 ```
 
+## Changing a type while runs are unfinished
+The input of a run, every step result and every tool output are stored as JSON and read back as the type the code has now. A recorded value that does not match its type fails with `AGLC0202-01` instead of resuming with default values: a recorded member that the type does not know, a missing constructor parameter without a default, or a value of another type. The run stays running with the value in its journal, and the resumer tries it again at every look, so it goes on by itself once a host runs code that can read it.
+
+A resume never reads the values of a run that ended, so only unfinished runs matter. These changes keep them readable:
+
+| Change of the type | What keeps the recorded values readable |
+|---|---|
+| A property or a parameter gets another name | keep the recorded name with `[JsonPropertyName("Amount")]`, or `[property: JsonPropertyName("Amount")]` on a parameter |
+| A parameter is added | give it a default value, such as `string Currency = "EUR"` |
+| A property is removed, also a computed one | `[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Skip)]` on the type until the unfinished runs ended, or a `[JsonExtensionData]` property |
+| The type belongs to another package that may change it | return a record of your own from the step |
+| Anything else, such as a type that is no longer polymorphic | let the unfinished runs end first, or deploy the old type again |
+
+- **During a rolling deployment,** a step that the new code recorded with a new member is refused on a host that still runs the old code; its run goes on when a new host claims it.
+- **A type that JSON cannot read back,** such as an interface, a type that refuses its own values or a parameter with a plain `[JsonIgnore]`, fails with the same code on the first attempt. The step is recorded and does not run again, so a payment is not repeated; fix the type and the run goes on. `StartAsync` and `EnqueueAsync` refuse such an input before they store anything.
+- **Not every change is noticed.** A new property that is neither `required` nor a constructor parameter reads as its default, and so does one that is now `[JsonIgnore]` or lost its public setter. A recorded `null` stays `null`, an enum keeps its number whatever it means now, and JSON never stores the parts of a value tuple. Mark a new property as `required` when a default would be wrong.
+- The responses of models and the approval decisions skip members that a later version of their package added, so a package can be upgraded and rolled back while runs are unfinished.
+
 ## The PostgreSQL store and the resumer
 The PostgreSQL store replaces the in-memory one, and the resumer executes enqueued runs, runs whose host stopped and runs that were decided or settled:
 
@@ -210,7 +231,7 @@ await runner.DecideAsync(runId, "approve-refund", new ApprovalDecision.Approved 
 
 - The decision is journaled, and the resumer goes on with the run; on every later resume the workflow gets the same decision without waiting again.
 - An approval that gets no decision before its deadline ends the run with `RunStatus.Expired`, and a late decision is refused.
-- A run that stopped with `RunStatus.OutcomeUnknown` waits for a person who looked the call up elsewhere, such as in the dashboard of the payment provider. `SettleOutcomeAsync` records what they found and the run goes on: with `OutcomeSettlement<TOutput>.TookEffect` the step returns the output given, and with `DidNotTakeEffect` it throws `StepFailedException` with the reason, which the workflow may catch. `TOutput` must be the output type of the tool; a `TookEffect` of another type is refused with `AGLC0304-02`, and the outcome stays unknown.
+- A run that stopped with `RunStatus.OutcomeUnknown` waits for a person who looked the call up elsewhere, such as in the dashboard of the payment provider. `SettleOutcomeAsync` records what they found and the run goes on: with `OutcomeSettlement<TOutput>.TookEffect` the step returns the output given, and with `DidNotTakeEffect` it throws `StepFailedException` with the reason, which the workflow may catch. `TOutput` must be the output type of the tool; a `TookEffect` of another type is refused with `AGLC0304-02`, one that cannot be read back from JSON with `AGLC0202-01`, and the outcome stays unknown.
 
 ## Tools and their safety
 A tool declares how it behaves when its call is repeated. A payment API that does not deduplicate is never retried, but its charges can be looked up, so it is checkable:
