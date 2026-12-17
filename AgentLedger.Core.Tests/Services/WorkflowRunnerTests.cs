@@ -46,6 +46,41 @@ public class WorkflowRunnerTests
     // Every step index of a run of the counting workflow, so the crash theory stops at each of them.
     public static TheoryData<int> StepIndexes => [.. Enumerable.Range(0, StepCount)];
 
+    #region Constructor
+
+    // A runner without a host gets no check at startup, so the constructor refuses a blank owner: the
+    // store would refuse every claim under it.
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void Constructor_GivenABlankOwner_ShouldThrowArgumentException(string owner)
+    {
+        // Act & Assert
+        Should.Throw<ArgumentException>(() => new WorkflowRunner(_journal, _catalog, _timeProvider, options: new WorkflowRunnerOptions { Owner = owner }));
+    }
+
+    // Options can be changed after the runner checked them. A lease that became shorter than the
+    // heartbeat would end under a healthy run, so the runner must keep the values it checked.
+    [Fact]
+    public async Task Constructor_GivenOptionsThatChangeLater_ShouldKeepTheCheckedValues()
+    {
+        // Arrange
+        var options = new WorkflowRunnerOptions { Owner = "this-host" };
+        var sut = new WorkflowRunner(_journal, _catalog, _timeProvider, options: options);
+        await sut.EnqueueAsync(AddCountingWorkflow(), StepCount, TestToken);
+
+        // Act
+        options.LeaseDuration = TimeSpan.FromSeconds(1);
+        options.Owner = "another-host";
+        var lease = (await sut.ClaimRunsAsync(maxCount: 1, TestToken)).ShouldHaveSingleItem();
+
+        // Assert
+        lease.Owner.ShouldBe("this-host");
+        lease.ExpiresAt.ShouldBe(s_startTime + s_leaseDuration);
+    }
+
+    #endregion
+
     #region StartAsync
 
     // The basic promise: a workflow that finishes leaves a completed run with its output.

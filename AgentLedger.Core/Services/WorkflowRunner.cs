@@ -59,7 +59,11 @@ public class WorkflowRunner : IWorkflowRunner
         _catalog = catalog;
         _timeProvider = timeProvider;
         _logger = logger ?? NullLogger<WorkflowRunner>.Instance;
-        _options = options ?? new WorkflowRunnerOptions();
+        // A copy, because the checks below must hold for as long as the runner works: a lease that
+        // changes under a running heartbeat would end too late.
+        _options = options is null
+            ? new WorkflowRunnerOptions()
+            : new WorkflowRunnerOptions { Owner = options.Owner, LeaseDuration = options.LeaseDuration, HeartbeatInterval = options.HeartbeatInterval };
         _telemetry = new RunTelemetry(meterFactory);
 
         // At most half the lease, so after one renewal that fails there is time for more attempts
@@ -69,6 +73,12 @@ public class WorkflowRunner : IWorkflowRunner
             throw new ArgumentOutOfRangeException(
                 nameof(options),
                 $"The heartbeat interval must be positive and at most half the lease duration of {_options.LeaseDuration}, but it is {_options.HeartbeatInterval}.");
+        }
+
+        // The store refuses a blank owner, so every claim would fail.
+        if (_options.Owner is not null && string.IsNullOrWhiteSpace(_options.Owner))
+        {
+            throw new ArgumentException("The owner must not be blank; leave it null for a generated name.", nameof(options));
         }
 
         _owner = _options.Owner ?? $"{Environment.MachineName}/{Guid.CreateVersion7(timeProvider.GetUtcNow()):N}";
