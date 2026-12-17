@@ -1,6 +1,6 @@
 # Walkthrough: the refund portal
 
-This walkthrough runs the portal on your machine and follows two people through it: Alice files two refunds, and Bob, who approves refunds above 100 EUR, decides the larger one. It takes about five minutes.
+This walkthrough runs the portal on your machine and follows two people through it: Alice files three refunds, and Bob, who approves refunds above 100 EUR, decides the largest one and settles the one whose payment is unknown. It takes about ten minutes. The pictures are older than the order `order-1004` and the list of unknown payments, so those two are missing in them.
 
 The portal is a React app behind a backend for frontend (BFF). Users sign in at Duende's public demo IdentityServer; the BFF keeps their tokens on the server and calls the refund agent for them, so the browser holds nothing but a session cookie. `docs/DESIGN.md` section 19 explains the decisions.
 
@@ -20,7 +20,7 @@ Open http://localhost:8082. The other services stay on this machine too: the ref
 
 Nobody is signed in yet, and still the page shows how many refunds the agent handled. The BFF asks the refund agent for these counts with a client credentials token of its own client, which carries no user; the counts hold no personal data.
 
-## 3. Alice signs in and files two refunds
+## 3. Alice signs in and files three refunds
 Select **Sign in**. The browser goes to the demo IdentityServer; sign in as **alice**, password **alice**. Back in the portal, the BFF has exchanged the code for tokens and keeps them in its session; the app only learns who signed in, through `/bff/user`.
 
 ![Alice's refunds before she filed any](images/portal-2-my-refunds.jpg)
@@ -37,6 +37,8 @@ Go back to **My refunds**, select **order-1003 · 450 EUR** and send it. This on
 
 ![Alice files her refunds](images/portal-alice.gif)
 
+Back in **My refunds**, send **order-1004 · 80 EUR** as well. It is below the threshold, so the agent pays it at once, but the payment API of the demo charges this order without an answer and fails the lookups of the charge for a minute. The agent gives up after about 10 seconds: it cannot tell whether the money moved, and a second payment could be one too many. The refund stops as **Outcome unknown** and waits for a person.
+
 Sign out from the menu with Alice's name. The portal ends its session and signs her out at the demo IdentityServer too, which then shows its own "logged out" page; go back to http://localhost:8082.
 
 ## 4. Bob approves the large refund
@@ -52,7 +54,21 @@ Approve the refund of order-1003, with a comment if you like. The decision is re
 
 Bob never sees his own refunds in **Approvals**, and the agent refuses his decision on one with 403: nobody approves a payment to themselves.
 
-## 5. What to try next
+## 5. Bob settles the unknown payment
+Below the refunds that wait for an approval, **Approvals** lists the **Unknown payments** with the idempotency key each was sent with. A person looks the charge up at the payment provider by that key; here the provider is the payment API on port 8081. Paste the key from the card, at least a minute after Alice sent the refund, because the API answers 503 before:
+
+```powershell
+$key = '<idempotency key>'
+Invoke-RestMethod "http://localhost:8081/charges?idempotencyKey=$key"
+```
+
+Try the wrong answer first: choose **No charge was made**, give a reason and select **Settle payment**. The agent asks the payment API itself, finds the charge and refuses, with the id of the charge in its message. During the minute of silence it refuses as well, because an API that does not answer proves nothing. A refund settled as not paid ends as failed and cannot be corrected, so the agent accepts that answer only when the API lists no charge.
+
+Then choose **I found the charge**, enter its id and settle the payment. Within about 10 seconds the run goes on with that charge and completes, and the payment API still holds exactly one charge for it. The page of the refund shows it too; while a payment is unknown, the page asks every 30 seconds.
+
+A refund that Bob filed himself never shows up here: he may not settle it, and the demo has no other approver. File `order-1004` as Alice.
+
+## 6. What to try next
 - **Another user's refund:** while signed in as Alice, open the address of a refund Bob filed. The agent answers 404, as if it did not exist, so nobody learns which refunds exist.
 - **The crash demo:** `./demo/crash-demo.ps1` crashes the agent right after a payment and shows that the refund is paid once; see the [README](../README.md#see-it-in-two-minutes).
 - **The traces:** http://localhost:18888 shows each run, with a span per step and the link from a resumed run to the request that started it.

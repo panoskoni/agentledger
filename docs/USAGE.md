@@ -319,13 +319,14 @@ docker compose up --detach --build --wait
 
 The command returns once PostgreSQL and the three hosts pass their health checks. Their images have no shell, so each host checks itself: `dotnet AgentLedger.Samples.RefundAgent.dll --check-health` ends with 0 when the host in the same container answers `/health`, and with 1 otherwise.
 
-The demo shop has three orders:
+The demo shop has four orders:
 
 | Order | Total | What a refund shows |
 |-------|-------|---------------------|
 | `order-1001` | 40 EUR | Paid at once, below the approval threshold of 100 EUR. |
 | `order-1002` | 60 EUR | The crash demo: the host crashes right after the payment. |
 | `order-1003` | 450 EUR | Waits for a person to approve it. |
+| `order-1004` | 80 EUR | Is paid without an answer, so the payment stays unknown until a person settles it. |
 
 The refund agent accepts only access tokens of Duende's demo IdentityServer with the scope `api`, issued to a client that `Authentication:AllowedClients` names: by default the public demo client `interactive.confidential`, which the portal uses too. A token of another client gets a 403, and the agent does not start without a client in the list. The portal is the easy way in; a machine caller gets a token with the client credentials of that client, whose secret Duende publishes, and files and reads its own refunds. A refund of `order-1003` waits until an approver decides it, which bob does in the portal:
 
@@ -336,7 +337,14 @@ $run = Invoke-RestMethod -Method Post http://localhost:8080/refunds -Headers $he
 Invoke-RestMethod http://localhost:8080/refunds/$($run.runId) -Headers $headers
 ```
 
-The fake payment API answers 30% of the charges after the agent gave up, so some refunds show the check of an unknown outcome in their trace: the agent looks the charge up instead of paying again. By default a scripted chat client reads the requests; to use a real model, set `Model__Provider=OpenAi`, `Model__Name` and `Model__ApiKey` on the `refund-agent` service, and `Model__Endpoint` for Ollama, LM Studio or any other OpenAI-compatible endpoint.
+The fake payment API answers 30% of the charges after the agent gave up, so some refunds show the check of an unknown outcome in their trace: the agent looks the charge up instead of paying again. The charge of `order-1004` never gets an answer in time, and its lookups fail with 503 for 60 seconds (`FakePayments:UnansweredOrders` and `FakePayments:LookupOutage`), so its refund stops as `OutcomeUnknown` after about 10 seconds. The compose file sets this up; without it, the order is refunded like any other.
+
+Approvers settle such a payment in the portal or with two calls, which need the token of an approver:
+
+- `GET /refunds/settlements` lists the refunds whose payment is unknown, newest first, with the idempotency key to look up at the payment provider. It leaves out the refunds of the caller, and reads the requests of every age until it found `limit` of them, 50 by default and at most.
+- `POST /refunds/{runId}/settlement` takes `{ "tookEffect": true, "chargeId": "..." }` for a payment that was made, or `{ "tookEffect": false, "reason": "..." }` for one that was not. The agent checks both at the payment API. It answers 400 for a charge of another refund and for a missing reason, 409 with the `chargeId` when a charge exists after all, and 502 when the payment API does not answer; the payment then stays unknown.
+
+By default a scripted chat client reads the requests; to use a real model, set `Model__Provider=OpenAi`, `Model__Name` and `Model__ApiKey` on the `refund-agent` service, and `Model__Endpoint` for Ollama, LM Studio or any other OpenAI-compatible endpoint.
 
 ## Crash demo
 The script runs the whole demo and fails unless the refund was paid exactly once:
@@ -375,7 +383,7 @@ The run completes with the charge of step 2, and the payment API still holds exa
 `docker compose down --volumes` removes the services and the journal. The schema of the journal changed until 0.1.0 under the same initial migration, so a journal created by an earlier build must be removed this way before the sample runs again.
 
 ## Portal
-The portal on `http://localhost:8082` shows the refunds to the people they belong to. Users sign in at Duende's public demo IdentityServer as **alice** (password `alice`) or **bob** (password `bob`); bob also approves refunds above 100 EUR. [WALKTHROUGH.md](WALKTHROUGH.md) follows both through it, with screenshots.
+The portal on `http://localhost:8082` shows the refunds to the people they belong to. Users sign in at Duende's public demo IdentityServer as **alice** (password `alice`) or **bob** (password `bob`); bob also approves refunds above 100 EUR and settles payments whose outcome is unknown. [WALKTHROUGH.md](WALKTHROUGH.md) follows both through it, with screenshots.
 
 ```mermaid
 sequenceDiagram
@@ -404,7 +412,7 @@ sequenceDiagram
 - **Backend for frontend:** `AgentLedger.Samples.Portal` serves the React app and handles the sign-in with Duende BFF. The access token never reaches the browser; the app sends `X-CSRF: 1` with every call, which a cross-site form or link cannot send, and the session cookie is SameSite Strict.
 - **Two kinds of token:** the calls about a user's refunds carry that user's token; the counts on the landing page carry a client credentials token of the portal itself, so they show before anybody signed in. That call is the only open one: another method or a path below `/api/summary` is a 404.
 - **The refund agent decides who sees what:** a user reads and lists only their own refunds, and the refund of somebody else is a 404. Only approvers decide and settle, never their own refunds, and the decider's name comes from the token.
-- **The app:** React 19, Vite, TypeScript, react-router, MUI and TanStack Query, which polls a run while it runs or waits. `npm run check` in `AgentLedger.Samples.Portal/ClientApp` checks the generated API types, type-checks, tests, lints and builds it, as CI does.
+- **The app:** React 19, Vite, TypeScript, react-router, MUI and TanStack Query, which polls a run every 2 seconds while it runs or waits, and every 30 while its payment is unknown. `npm run check` in `AgentLedger.Samples.Portal/ClientApp` checks the generated API types, type-checks, tests, lints and builds it, as CI does.
 - **An ended session:** a session lasts one hour. When it ends, the open page stays with what was typed on it, and a banner offers the sign-in in a new tab.
 - **Licence:** Duende BFF is free for development, testing and personal projects. The portal runs on your own machine, in the trial mode of the BFF, which logs that it has no licence key.
 
@@ -412,6 +420,7 @@ sequenceDiagram
 The sample runs without Docker too, with the journal in memory. After [building the solution](../CONTRIBUTING.md#building), start the fake payment API and the refund agent in two terminals:
 
 ```powershell
+$env:FakePayments__UnansweredOrders__0 = "order-1004"
 dotnet run --project AgentLedger.Samples.FakePayments --urls http://localhost:8081
 ```
 
@@ -419,7 +428,7 @@ dotnet run --project AgentLedger.Samples.FakePayments --urls http://localhost:80
 dotnet run --project AgentLedger.Samples.RefundAgent --urls http://localhost:8080
 ```
 
-The refund agent then answers on `http://localhost:8080/health`; [Refund agent sample](#refund-agent-sample) shows the requests to try. The crash demo needs the PostgreSQL journal of the compose file, because a journal in memory dies with the process.
+The variable makes the payment of `order-1004` stay unknown, as in the compose file; leave it out to have that order refunded like the others. The refund agent then answers on `http://localhost:8080/health`; [Refund agent sample](#refund-agent-sample) shows the requests to try. The crash demo needs the PostgreSQL journal of the compose file, because a journal in memory dies with the process.
 
 The portal runs from source too, with its sessions in memory, next to the refund agent. Install the packages of the React app once, then start the host; it starts the Vite dev server of the app and opens the browser:
 
