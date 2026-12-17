@@ -210,6 +210,19 @@ internal sealed class RunTelemetry
         _runDuration.Record(elapsed.TotalSeconds, Tag(WorkflowNameTag, workflowName), Tag(RunOutcomeTag, outcome));
     }
 
+    /// <summary>
+    /// Takes back the span of an execution that did not take place, because the run existed already
+    /// when it was to be created. Without the recorded flag no exporter keeps it.
+    /// </summary>
+    public static void DiscardRun(Activity? activity)
+    {
+        if (activity is not null)
+        {
+            activity.IsAllDataRequested = false;
+            activity.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+        }
+    }
+
     public void CountResume(string workflowName, string trigger)
     {
         _runResumes.Add(1, Tag(WorkflowNameTag, workflowName), Tag(ResumeTriggerTag, trigger));

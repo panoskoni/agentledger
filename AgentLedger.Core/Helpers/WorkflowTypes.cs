@@ -7,6 +7,9 @@ namespace AgentLedger.Core.Helpers;
 /// <summary>
 /// Finds the <see cref="IWorkflow{TInput, TOutput}"/> interface of a workflow class.
 /// </summary>
+/// <remarks>
+/// AgentLedger.Hosting compiles this file as well, so it may use nothing but AgentLedger.Common.
+/// </remarks>
 internal static class WorkflowTypes
 {
     /// <summary>

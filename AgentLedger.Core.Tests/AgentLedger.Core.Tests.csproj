@@ -7,15 +7,20 @@
     <!-- The test assembly starts with the Microsoft.Testing.Platform command line, which takes the
          TRX report and coverage options the test scripts pass. -->
     <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+    <!-- The source generator binds the options here, as in a host that is trimmed. It skips properties
+         it cannot set without an error, which the reflection binder would hide. -->
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.1" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
-    <PackageReference Include="Microsoft.Extensions.Diagnostics" Version="10.0.15" />
-    <PackageReference Include="Microsoft.Extensions.Diagnostics.Testing" Version="10.11.1" />
-    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
-    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.1" />
+    <PackageReference Include="Microsoft.Extensions.AI" Version="11.1.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.Testing" Version="11.1.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3" />
     <PackageReference Include="NSubstitute" Version="6.2.0" />

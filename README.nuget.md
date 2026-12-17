@@ -1,8 +1,8 @@
 # AgentLedger
 
-AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 10.
+AgentLedger records every step of an AI agent workflow in a journal, so a run that stops halfway (a crash, a deployment, a timeout) resumes where it stopped instead of starting again. Model calls and tool calls are steps like any other: a finished step is never executed again, and a step that was interrupted in the middle of a call that is not safe to repeat is checked instead of called a second time. The library targets .NET 11; version 0.1.0 targets .NET 10.
 
-The 0.x versions are previews: the API can change between minor versions.
+The 0.x versions are previews: the API can change between minor versions. Give all AgentLedger packages the same version; packages of 0.1.0 do not run together with later ones.
 
 ## Packages
 - `AgentLedger.Common`: the contract. Tool authors and store implementers reference only this package.
@@ -37,4 +37,4 @@ services.AddAgentLedgerResumer();
 services.AddAgentLedgerWorkflow<OrderConfirmationWorkflow>();
 ```
 
-The README of the repository covers tools and their safety rules, model calls, approvals, telemetry and the refund agent sample with its crash demo: https://github.com/panoskoni/agentledger
+The usage guide of the repository covers installation, tools and their safety rules, model calls, approvals, telemetry and the refund agent sample with its crash demo: https://github.com/panoskoni/agentledger/blob/develop/docs/USAGE.md

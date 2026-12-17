@@ -1,4 +1,5 @@
 using AgentLedger.Common.Constants;
+using AgentLedger.Samples.RefundAgent.Constants;
 using Npgsql;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
@@ -29,7 +30,7 @@ internal static class TelemetryExtensions
             .WithTracing(tracing => tracing
                 .AddSource(AgentLedgerDiagnostics.ActivitySourceName)
                 .AddSource(ChatClientTelemetryName)
-                .AddAspNetCoreInstrumentation()
+                .AddAspNetCoreInstrumentation(options => options.Filter = IsNoHealthCheck)
                 .AddHttpClientInstrumentation()
                 .AddNpgsql()
                 .SetSampler(new ParentBasedSampler(new SkipStandaloneDatabaseSpansSampler())))
@@ -46,6 +47,12 @@ internal static class TelemetryExtensions
         }
 
         return services;
+    }
+
+    // The container asks for the health every few seconds; as traces, the checks would bury the others.
+    private static bool IsNoHealthCheck(HttpContext context)
+    {
+        return !context.Request.Path.StartsWithSegments(RouteNames.Health);
     }
 
     // The resumer looks for runs every 10 seconds, and each of its queries would be a trace of its

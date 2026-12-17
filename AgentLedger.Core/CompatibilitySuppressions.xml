@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- https://learn.microsoft.com/dotnet/fundamentals/package-validation/diagnostic-ids -->
+<Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AgentLedger.Core.Options.WorkflowRunnerOptions.set_HeartbeatInterval(System.TimeSpan)</Target>
+    <Left>lib/net10.0/AgentLedger.Core.dll</Left>
+    <Right>lib/net11.0/AgentLedger.Core.dll</Right>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AgentLedger.Core.Options.WorkflowRunnerOptions.set_LeaseDuration(System.TimeSpan)</Target>
+    <Left>lib/net10.0/AgentLedger.Core.dll</Left>
+    <Right>lib/net11.0/AgentLedger.Core.dll</Right>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AgentLedger.Core.Options.WorkflowRunnerOptions.set_Owner(System.String)</Target>
+    <Left>lib/net10.0/AgentLedger.Core.dll</Left>
+    <Right>lib/net11.0/AgentLedger.Core.dll</Right>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AgentLedger.Core.Stores.InMemoryJournalStore.ClaimRunsAsync(System.String,System.DateTimeOffset,System.TimeSpan,System.Int32,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/AgentLedger.Core.dll</Left>
+    <Right>lib/net11.0/AgentLedger.Core.dll</Right>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AgentLedger.Core.Stores.InMemoryJournalStore.CreateRunAsync(AgentLedger.Common.Models.WorkflowRun,AgentLedger.Common.Models.RunLease,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/AgentLedger.Core.dll</Left>
+    <Right>lib/net11.0/AgentLedger.Core.dll</Right>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AgentLedger.Core.Stores.InMemoryJournalStore.RenewLeaseAsync(AgentLedger.Common.Models.RunLease,System.DateTimeOffset,System.TimeSpan,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/AgentLedger.Core.dll</Left>
+    <Right>lib/net11.0/AgentLedger.Core.dll</Right>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AgentLedger.Core.Stores.InMemoryJournalStore.TryClaimRunAsync(System.Guid,System.String,System.DateTimeOffset,System.TimeSpan,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/AgentLedger.Core.dll</Left>
+    <Right>lib/net11.0/AgentLedger.Core.dll</Right>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>PKV006</DiagnosticId>
+    <Target>net10.0</Target>
+  </Suppression>
+</Suppressions>

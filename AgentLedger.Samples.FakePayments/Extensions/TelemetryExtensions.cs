@@ -1,3 +1,4 @@
+using AgentLedger.Samples.FakePayments.Constants;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -20,7 +21,7 @@ internal static class TelemetryExtensions
     {
         var builder = services.AddOpenTelemetry()
             .ConfigureResource(resource => resource.AddService(ServiceName))
-            .WithTracing(tracing => tracing.AddAspNetCoreInstrumentation())
+            .WithTracing(tracing => tracing.AddAspNetCoreInstrumentation(options => options.Filter = IsNoHealthCheck))
             .WithMetrics(metrics => metrics.AddAspNetCoreInstrumentation())
             .WithLogging();
 
@@ -30,5 +31,11 @@ internal static class TelemetryExtensions
         }
 
         return services;
+    }
+
+    // The container asks for the health every few seconds; as traces, the checks would bury the others.
+    private static bool IsNoHealthCheck(HttpContext context)
+    {
+        return !context.Request.Path.StartsWithSegments(RouteNames.Health);
     }
 }

@@ -10,3 +10,9 @@ artifacts/
 .vscode/
 .idea/
 **/*.user
+# The installed and built files of the React app of the portal; its own image installs and builds
+# them.
+**/node_modules/
+**/dist/
+**/test-results/
+**/playwright-report/

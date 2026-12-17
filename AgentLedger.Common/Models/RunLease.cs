@@ -28,7 +28,12 @@ public sealed record RunLease
     public required long FencingToken { get; init; }
 
     /// <summary>
-    /// The time after which another host may claim the run.
+    /// The time after which another host may claim the run, by the clock of the store.
     /// </summary>
+    /// <remarks>
+    /// For logs and for people. The clock of a host can differ from the clock of the store, so a
+    /// host never compares this time with its own clock: it counts the duration of the lease from
+    /// the moment before it asked for it.
+    /// </remarks>
     public required DateTimeOffset ExpiresAt { get; init; }
 }

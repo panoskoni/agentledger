@@ -2,6 +2,7 @@ using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
 using AgentLedger.Core.Stores;
+using Microsoft.Extensions.Time.Testing;
 
 namespace AgentLedger.Core.Tests.Stores;
 
@@ -13,10 +14,56 @@ public class InMemoryJournalStoreTests
     private static readonly DateTimeOffset s_startedAt = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan s_leaseDuration = TimeSpan.FromSeconds(30);
 
-    private readonly InMemoryJournalStore _sut = new();
+    private readonly FakeTimeProvider _timeProvider = new(s_startedAt);
+    private readonly InMemoryJournalStore _sut;
+
+    public InMemoryJournalStoreTests()
+    {
+        _sut = new InMemoryJournalStore(_timeProvider);
+    }
 
     // Every call passes the test's token, so a cancelled test run stops quickly.
     private static CancellationToken TestToken => TestContext.Current.CancellationToken;
+
+    #region CreateRunAsync
+
+    // A caller that creates a run a second time must learn that it exists, and the first run, its
+    // lease included, must stay as it is, or the second caller would execute it as well.
+    [Fact]
+    public async Task CreateRunAsync_GivenAnIdThatExists_ShouldSayItExistsAndChangeNothing()
+    {
+        // Arrange
+        var first = await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), fencingToken: 0, TestToken);
+
+        // Act
+        var second = await _sut.CreateRunAsync(CreateRun() with { InputJson = "5" }, cancellationToken: TestToken);
+
+        // Assert
+        first.ShouldBeOfType<RunCreation.Created>();
+        second.ShouldBeOfType<RunCreation.AlreadyExists>();
+        (await _sut.GetRunAsync(s_runId, TestToken)).ShouldBe(CreateRun());
+        (await _sut.GetStepsAsync(s_runId, TestToken)).ShouldHaveSingleItem();
+    }
+
+    // A run that starts at once is stored with its lease, by the clock of the store, so no other
+    // host can claim it in between.
+    [Fact]
+    public async Task CreateRunAsync_GivenALeaseRequest_ShouldGrantTheFirstLeaseByTheClockOfTheStore()
+    {
+        // Arrange
+        _timeProvider.Advance(TimeSpan.FromMinutes(5));
+
+        // Act
+        var creation = await _sut.CreateRunAsync(CreateRun(), RequestOf("host-a"), TestToken);
+
+        // Assert
+        var lease = creation.ShouldBeOfType<RunCreation.Created>().Lease.ShouldNotBeNull();
+        lease.ShouldBe(new RunLease { RunId = s_runId, Owner = "host-a", FencingToken = 1, ExpiresAt = s_startedAt.AddMinutes(5) + s_leaseDuration });
+        (await _sut.TryClaimRunAsync(s_runId, RequestOf("host-b"), TestToken)).ShouldBeNull();
+    }
+
+    #endregion
 
     #region TryClaimRunAsync
 
@@ -28,7 +75,7 @@ public class InMemoryJournalStoreTests
         await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
 
         // Act
-        var lease = await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken);
+        var lease = await _sut.TryClaimRunAsync(s_runId, RequestOf("host-a"), TestToken);
 
         // Assert
         lease.ShouldNotBeNull().FencingToken.ShouldBe(1);
@@ -41,10 +88,12 @@ public class InMemoryJournalStoreTests
     {
         // Arrange
         await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
-        await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken);
+        await _sut.TryClaimRunAsync(s_runId, RequestOf("host-a"), TestToken);
+
+        _timeProvider.Advance(TimeSpan.FromSeconds(29));
 
         // Act
-        var lease = await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(29), s_leaseDuration, TestToken);
+        var lease = await _sut.TryClaimRunAsync(s_runId, RequestOf("host-b"), TestToken);
 
         // Assert
         lease.ShouldBeNull();
@@ -57,10 +106,12 @@ public class InMemoryJournalStoreTests
     {
         // Arrange
         await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
-        await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken);
+        await _sut.TryClaimRunAsync(s_runId, RequestOf("host-a"), TestToken);
+
+        _timeProvider.Advance(s_leaseDuration);
 
         // Act
-        var lease = await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(31), s_leaseDuration, TestToken);
+        var lease = await _sut.TryClaimRunAsync(s_runId, RequestOf("host-b"), TestToken);
 
         // Assert
         lease.ShouldNotBeNull().FencingToken.ShouldBe(2);
@@ -80,8 +131,8 @@ public class InMemoryJournalStoreTests
         await _sut.CreateRunAsync(CreateRun() with { Status = RunStatus.Waiting, WaitUntil = s_startedAt.AddHours(1) }, cancellationToken: TestToken);
 
         // Act
-        var beforeTheDeadline = await _sut.ClaimRunsAsync("host-a", s_startedAt.AddMinutes(59), s_leaseDuration, maxCount: 10, TestToken);
-        var afterTheDeadline = await _sut.ClaimRunsAsync("host-a", s_startedAt.AddHours(1), s_leaseDuration, maxCount: 10, TestToken);
+        var beforeTheDeadline = await _sut.ClaimRunsAsync(RequestOf("host-a"), s_startedAt.AddMinutes(59), maxCount: 10, TestToken);
+        var afterTheDeadline = await _sut.ClaimRunsAsync(RequestOf("host-a"), s_startedAt.AddHours(1), maxCount: 10, TestToken);
 
         // Assert
         beforeTheDeadline.ShouldBeEmpty();
@@ -95,19 +146,31 @@ public class InMemoryJournalStoreTests
     {
         // Arrange
         await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
-        await _sut.CreateRunAsync(
-            CreateRun() with { RunId = s_secondRunId, UpdatedAt = s_startedAt.AddSeconds(1) },
-            new RunLease { RunId = s_secondRunId, Owner = "host-a", FencingToken = 1, ExpiresAt = s_startedAt.AddMinutes(1) },
-            TestToken);
+        await _sut.CreateRunAsync(CreateRun() with { RunId = s_secondRunId, UpdatedAt = s_startedAt.AddSeconds(1) }, RequestOf("host-a"), TestToken);
         await _sut.CreateRunAsync(CreateRun() with { RunId = s_thirdRunId, Status = RunStatus.Completed }, cancellationToken: TestToken);
 
         // Act
-        var first = await _sut.ClaimRunsAsync("host-b", s_startedAt, s_leaseDuration, maxCount: 1, TestToken);
-        var second = await _sut.ClaimRunsAsync("host-b", s_startedAt, s_leaseDuration, maxCount: 10, TestToken);
+        var first = await _sut.ClaimRunsAsync(RequestOf("host-b"), s_startedAt, maxCount: 1, TestToken);
+        var second = await _sut.ClaimRunsAsync(RequestOf("host-b"), s_startedAt, maxCount: 10, TestToken);
 
         // Assert
         first.ShouldHaveSingleItem().RunId.ShouldBe(s_runId);
         second.ShouldBeEmpty();
+    }
+
+    // A resumer whose host clock runs ahead would take runs over that their hosts still execute;
+    // only the clock of the store may end a lease.
+    [Fact]
+    public async Task ClaimRunsAsync_OnAHostWhoseClockIsAhead_ShouldLeaveALiveLeaseAlone()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), RequestOf("host-a"), TestToken);
+
+        // Act
+        var claimed = await _sut.ClaimRunsAsync(RequestOf("host-b"), s_startedAt.AddHours(1), maxCount: 10, TestToken);
+
+        // Assert
+        claimed.ShouldBeEmpty();
     }
 
     // A run that was claimed and given back, for example because it failed, must go behind the
@@ -118,11 +181,11 @@ public class InMemoryJournalStoreTests
         // Arrange
         await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
         await _sut.CreateRunAsync(CreateRun() with { RunId = s_secondRunId, UpdatedAt = s_startedAt.AddSeconds(1) }, cancellationToken: TestToken);
-        var firstClaim = (await _sut.ClaimRunsAsync("host-a", s_startedAt.AddSeconds(10), s_leaseDuration, maxCount: 1, TestToken)).ShouldHaveSingleItem();
+        var firstClaim = (await _sut.ClaimRunsAsync(RequestOf("host-a"), s_startedAt.AddSeconds(10), maxCount: 1, TestToken)).ShouldHaveSingleItem();
         await _sut.ReleaseLeaseAsync(firstClaim, TestToken);
 
         // Act
-        var secondClaim = await _sut.ClaimRunsAsync("host-a", s_startedAt.AddSeconds(11), s_leaseDuration, maxCount: 1, TestToken);
+        var secondClaim = await _sut.ClaimRunsAsync(RequestOf("host-a"), s_startedAt.AddSeconds(11), maxCount: 1, TestToken);
 
         // Assert
         firstClaim.RunId.ShouldBe(s_runId);
@@ -140,14 +203,33 @@ public class InMemoryJournalStoreTests
     {
         // Arrange
         await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
-        var lease = (await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken)).ShouldNotBeNull();
-        await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(31), s_leaseDuration, TestToken);
+        var lease = (await _sut.TryClaimRunAsync(s_runId, RequestOf("host-a"), TestToken)).ShouldNotBeNull();
+        _timeProvider.Advance(s_leaseDuration);
+        await _sut.TryClaimRunAsync(s_runId, RequestOf("host-b"), TestToken);
 
         // Act
-        var renewed = await _sut.RenewLeaseAsync(lease, s_startedAt.AddSeconds(32), s_leaseDuration, TestToken);
+        var renewed = await _sut.RenewLeaseAsync(lease, s_leaseDuration, TestToken);
 
         // Assert
         renewed.ShouldBeNull();
+    }
+
+    // The host stopped working on the run when its lease expired, so a late renewal must not bring
+    // the lease back, even when no other host claimed the run yet.
+    [Fact]
+    public async Task RenewLeaseAsync_GivenAnExpiredLease_ShouldReturnNull()
+    {
+        // Arrange
+        await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        var lease = (await _sut.TryClaimRunAsync(s_runId, RequestOf("host-a"), TestToken)).ShouldNotBeNull();
+        _timeProvider.Advance(s_leaseDuration);
+
+        // Act
+        var renewed = await _sut.RenewLeaseAsync(lease, s_leaseDuration, TestToken);
+
+        // Assert
+        renewed.ShouldBeNull();
+        (await _sut.TryClaimRunAsync(s_runId, RequestOf("host-b"), TestToken)).ShouldNotBeNull().FencingToken.ShouldBe(2);
     }
 
     #endregion
@@ -160,13 +242,13 @@ public class InMemoryJournalStoreTests
     {
         // Arrange
         await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
-        var lease = (await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken)).ShouldNotBeNull();
+        var lease = (await _sut.TryClaimRunAsync(s_runId, RequestOf("host-a"), TestToken)).ShouldNotBeNull();
 
         // Act
         await _sut.ReleaseLeaseAsync(lease, TestToken);
 
         // Assert
-        (await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(1), s_leaseDuration, TestToken)).ShouldNotBeNull();
+        (await _sut.TryClaimRunAsync(s_runId, RequestOf("host-b"), TestToken)).ShouldNotBeNull();
     }
 
     #endregion
@@ -180,8 +262,9 @@ public class InMemoryJournalStoreTests
     {
         // Arrange
         await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
-        var oldLease = (await _sut.TryClaimRunAsync(s_runId, "host-a", s_startedAt, s_leaseDuration, TestToken)).ShouldNotBeNull();
-        await _sut.TryClaimRunAsync(s_runId, "host-b", s_startedAt.AddSeconds(31), s_leaseDuration, TestToken);
+        var oldLease = (await _sut.TryClaimRunAsync(s_runId, RequestOf("host-a"), TestToken)).ShouldNotBeNull();
+        _timeProvider.Advance(s_leaseDuration);
+        await _sut.TryClaimRunAsync(s_runId, RequestOf("host-b"), TestToken);
 
         // Act & Assert
         var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), oldLease.FencingToken, TestToken));
@@ -354,6 +437,11 @@ public class InMemoryJournalStoreTests
     private static WorkflowRun CreateRun()
     {
         return new WorkflowRun { RunId = s_runId, WorkflowName = "counting", InputJson = "3", Status = RunStatus.Running, CreatedAt = s_startedAt, UpdatedAt = s_startedAt };
+    }
+
+    private static LeaseRequest RequestOf(string owner)
+    {
+        return new LeaseRequest { Owner = owner, Duration = s_leaseDuration };
     }
 
     private static StepRecord CreateStep(int sequence, string name)

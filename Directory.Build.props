@@ -1,7 +1,7 @@
 <Project>
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- On for the library, because package users rely on the null annotations. Guard
@@ -16,7 +16,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionPrefix>0.2.0</VersionPrefix>
     <Authors>Panagiotis Koninis</Authors>
     <Copyright>Copyright (c) 2026 Panagiotis Koninis</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -33,10 +33,20 @@
          packages does not have. -->
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <DebugType>embedded</DebugType>
-    <!-- Checks the packages after pack. It compares the public API with a previous release only once
-         PackageValidationBaselineVersion names one, and the restore has to find that version in a
-         package source; the release after 0.1.0 sets it up. -->
+    <!-- Checks the packages after pack, and compares the public API with the packages of the release
+         that AgentLedgerApiBaseline names. CI downloads them from that GitHub release into
+         artifacts/baseline before it packs; a pack without them, as on a fresh clone, skips the
+         comparison. The path is given as a file, so the SDK never looks for the baseline in a
+         package source. A deliberate break goes into a CompatibilitySuppressions.xml of its project. -->
     <EnablePackageValidation>true</EnablePackageValidation>
+    <AgentLedgerApiBaseline>0.1.0</AgentLedgerApiBaseline>
+    <_AgentLedgerBaselinePackage>$(MSBuildThisFileDirectory)artifacts/baseline/$(MSBuildProjectName).$(AgentLedgerApiBaseline).nupkg</_AgentLedgerBaselinePackage>
+    <PackageValidationBaselinePath Condition="Exists('$(_AgentLedgerBaselinePackage)')">$(_AgentLedgerBaselinePackage)</PackageValidationBaselinePath>
+    <!-- The package check and CompareApiAcrossFrameworks in Directory.Build.targets share the file, and
+         each would call the entries of the other unnecessary. Only while 0.1.0 is the baseline: with a
+         later one the SDK compares alone again, and reports the entries that are no longer needed. -->
+    <ApiCompatPermitUnnecessarySuppressions Condition="'$(AgentLedgerApiBaseline)' == '0.1.0'">true</ApiCompatPermitUnnecessarySuppressions>
+    <ApiCompatPreserveUnnecessarySuppressions Condition="'$(AgentLedgerApiBaseline)' == '0.1.0'">true</ApiCompatPreserveUnnecessarySuppressions>
   </PropertyGroup>
 
   <!-- Paths in the packages are normalised on CI only, because locally the debugger needs the real

@@ -1,0 +1,17 @@
+# Docker reads this file instead of the .dockerignore of the repository root when it builds this
+# Dockerfile, so it repeats those entries and adds the installed and built files of the React app,
+# which the image builds itself.
+**/bin/
+**/obj/
+TestResults/
+artifacts/
+.git/
+.github/
+.vs/
+.vscode/
+.idea/
+**/*.user
+**/node_modules/
+**/dist/
+**/test-results/
+**/playwright-report/

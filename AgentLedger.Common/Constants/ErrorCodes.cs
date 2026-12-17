@@ -35,8 +35,9 @@ public static class ErrorCodes
     public const string JournalMismatch = "AGLC0201-01";
 
     /// <summary>
-    /// A recorded value, such as a step result or the input of a run, cannot be read as the type
-    /// the code expects now.
+    /// A value of the journal, such as a step result or the input of a run, cannot be read as the type
+    /// the code expects, or would lose a part of itself in JSON. Nothing is lost: a run that exists
+    /// stays running and goes on once the type can read and write the value.
     /// </summary>
     public const string StepResultUnreadable = "AGLC0202-01";
 
@@ -76,6 +77,11 @@ public static class ErrorCodes
     /// A settlement gives an output of another type than the tool returns.
     /// </summary>
     public const string SettlementOutputMismatch = "AGLC0304-02";
+
+    /// <summary>
+    /// The run id a caller chose belongs to a run of another workflow or with another input.
+    /// </summary>
+    public const string RunIdConflict = "AGLC0305-01";
 
     /// <summary>
     /// The policy of a tool or the budget of a model call cannot be applied: a retry budget is out
@@ -121,8 +127,8 @@ public static class ErrorCodes
     public const string JournalWriteFailed = "AGLS0201-01";
 
     /// <summary>
-    /// The lease of this host on the run was taken over by another host, so this host may no longer
-    /// write to the run; the other host continues it.
+    /// The lease of this host on the run ended: it expired without a renewal, or another host took it
+    /// over. This host stopped working on the run, which stays running for the next host.
     /// </summary>
     public const string LeaseLost = "AGLS0301-01";
 }

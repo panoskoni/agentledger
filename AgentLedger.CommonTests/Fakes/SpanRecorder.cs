@@ -27,7 +27,14 @@ public sealed class SpanRecorder : IDisposable
         {
             ShouldListenTo = source => source.Name is AgentLedgerDiagnostics.ActivitySourceName or TestSourceName,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
-            ActivityStopped = _stopped.Enqueue
+            ActivityStopped = activity =>
+            {
+                // As an exporter does: a span that lost its recorded flag was taken back.
+                if (activity.Recorded)
+                {
+                    _stopped.Enqueue(activity);
+                }
+            }
         };
         ActivitySource.AddActivityListener(_listener);
     }

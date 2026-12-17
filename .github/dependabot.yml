@@ -1,10 +1,13 @@
-# Keeps the versions of the GitHub Actions and of the base images of the sample current, one pull
-# request per update, into develop.
+# Keeps the versions of the GitHub Actions, of the base images of the samples and of the packages of
+# the portal's React app current, into develop.
 #
 # NuGet packages get no version updates on purpose: the libraries stay on the lowest versions that
 # work (DESIGN.md section 18), so a host is not forced onto newer packages. Dependabot security
 # updates, switched on in the repository settings, still raise a pull request for a package with
 # a known vulnerability.
+#
+# Major versions are left out everywhere: a new .NET, PostgreSQL, Node or React major is a decision
+# of its own, with an issue, not a weekly pull request.
 version: 2
 
 updates:
@@ -13,14 +16,21 @@ updates:
     target-branch: develop
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directories:
       - /AgentLedger.Samples.RefundAgent
       - /AgentLedger.Samples.FakePayments
+      - /AgentLedger.Samples.Portal
     target-branch: develop
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   # The images of the compose file: PostgreSQL and the dashboard. The PostgreSQL image of the
   # integration tests is pinned in their fixture and is kept in step with this one by hand.
@@ -29,3 +39,20 @@ updates:
     target-branch: develop
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  # The React app of the portal: one pull request a week for all minor and patch updates, so the lock
+  # file moves in one piece and CI checks the whole set.
+  - package-ecosystem: npm
+    directory: /AgentLedger.Samples.Portal/ClientApp
+    target-branch: develop
+    schedule:
+      interval: weekly
+    groups:
+      client-app:
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

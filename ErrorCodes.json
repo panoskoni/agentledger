@@ -24,7 +24,7 @@
     {
       "code": "AGLC0202-01",
       "name": "StepResultUnreadable",
-      "description": "A recorded value, such as a step result or the input of a run, cannot be read as the type the code expects now, usually because the type changed while runs were unfinished."
+      "description": "A value of the journal, such as a step result or the input of a run, cannot be read as the type the code expects: a recorded member is unknown to the type, a constructor parameter without a default is missing, or the value is of another type. Usually the type changed while runs were unfinished, or it cannot be read back from JSON at all. The run stays running with the value in its journal and goes on once the type can read it. An input or a settled output that cannot be read back, or that loses a value in JSON, such as a value tuple, is refused before anything is stored, and a step whose result type has public fields that JSON leaves out is not executed."
     },
     {
       "code": "AGLC0301-01",
@@ -60,6 +60,11 @@
       "code": "AGLC0304-02",
       "name": "SettlementOutputMismatch",
       "description": "A settlement that the call took effect gives an output of another type than the tool returns, so the workflow could not read it back or would read default values. Nothing is recorded, and the outcome can be settled again with the output type of the tool."
+    },
+    {
+      "code": "AGLC0305-01",
+      "name": "RunIdConflict",
+      "description": "The run id a caller chose belongs to a run of another workflow or with another input, so it is not the same request sent again. The first run is unchanged. The inputs are compared as JSON, so a property added to the input type since the first call makes them differ as well. Use a new id for new work."
     },
     {
       "code": "AGLC0401-01",
@@ -104,7 +109,7 @@
     {
       "code": "AGLS0301-01",
       "name": "LeaseLost",
-      "description": "The lease of this host on the run was taken over by another host, usually because this host did not renew it in time. This host may no longer write to the run, and the other host continues it."
+      "description": "The lease of this host on the run ended: it expired because the store did not renew it in time, or another host took it over. This host stopped working on the run and may no longer write to it once another host claimed it. The run stays running, and the next host that claims it continues it."
     }
   ]
 }

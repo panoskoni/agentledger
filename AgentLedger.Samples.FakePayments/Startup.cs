@@ -20,8 +20,10 @@ internal class Startup(IConfiguration configuration)
         services.AddEndpointHandlers();
     }
 
-    public void Configure(WebApplication app)
+    public Task ConfigureAsync(WebApplication app)
     {
         app.MapEndpointHandlers();
+
+        return Task.CompletedTask;
     }
 }

@@ -123,7 +123,7 @@ public class ProjectDependenciesTests
     // Microsoft.AspNetCore.App) plus the ones a package brings in.
     private static ProjectDependencies GetResolvedDependencies(string projectName)
     {
-        var assetsPath = Path.Combine(FindRepositoryRoot(), projectName, "obj", "project.assets.json");
+        var assetsPath = Path.Combine(RepositoryRoot.Path, projectName, "obj", "project.assets.json");
         File.Exists(assetsPath).ShouldBeTrue($"The restore output {assetsPath} is missing; build the solution first.");
 
         using var document = JsonDocument.Parse(File.ReadAllText(assetsPath));
@@ -150,16 +150,5 @@ public class ProjectDependenciesTests
         return new ProjectDependencies(
             Libraries: [.. libraries.Distinct()],
             Frameworks: [.. declaredFrameworks.Concat(packageFrameworks).Distinct()]);
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "AgentLedger.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("The repository root with AgentLedger.slnx was not found.");
     }
 }
