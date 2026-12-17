@@ -227,6 +227,71 @@ public sealed class LeaseKeeperTests
         _attempts.ShouldHaveSingleItem();
     }
 
+    // The renewal of the test above is as old as the lease itself when it is confirmed. One that was sent
+    // shortly before the end is not, so its age does not show that the lease was over meanwhile.
+    [Fact]
+    public async Task HasEnded_WhenALateRenewalIsConfirmedAfterTheEnd_ShouldStayTrue()
+    {
+        // Arrange
+        _answer = () =>
+        {
+            switch (_attempts.Count)
+            {
+                case < 3:
+                    throw new IOException("The connection to the database was lost.");
+                case 3:
+                    // Sent after 25 of 30 seconds, and the answer arrives 10 seconds later.
+                    _timeProvider.MoveTimeOfDay(TimeSpan.FromSeconds(10));
+                    return Task.FromResult<RunLease?>(s_lease);
+                default:
+                    // Only a lease that came back asks again.
+                    return new TaskCompletionSource<RunLease?>().Task;
+            }
+        };
+        await using var sut = CreateKeeper();
+
+        // Act
+        await AdvanceAsync(10, 10, 5);
+        await WaitForTheEndAsync(sut);
+
+        // Assert
+        sut.HasEnded().ShouldBeTrue();
+        _attempts.ShouldBe([10, 20, 25]);
+    }
+
+    // The store grants a lease at some moment between the question and the answer. Counted from the
+    // answer, the lease of this host would outlast the one in the store, and two hosts would work on
+    // one run.
+    [Fact]
+    public async Task HasEnded_AfterARenewalThatAnsweredLate_ShouldCountFromBeforeTheRequest()
+    {
+        // Arrange
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<RunLease?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _answer = () =>
+        {
+            // Only the first renewal is answered; the next one hangs.
+            return sent.TrySetResult() ? answer.Task : new TaskCompletionSource<RunLease?>().Task;
+        };
+        await using var sut = CreateKeeper();
+        await AdvanceAsync(10);
+        await sent.Task.WaitAsync(s_limit, TestToken);
+        _timeProvider.Advance(TimeSpan.FromSeconds(5));
+        answer.SetResult(s_lease);
+
+        // The timer of the next renewal shows that the keeper took the answer.
+        await AdvanceAsync(5);
+
+        // Act
+        _timeProvider.MoveTimeOfDay(TimeSpan.FromSeconds(19.999));
+        var justBefore = sut.HasEnded();
+        _timeProvider.MoveTimeOfDay(TimeSpan.FromMilliseconds(1));
+
+        // Assert
+        justBefore.ShouldBeFalse();
+        sut.HasEnded().ShouldBeTrue();
+    }
+
     #endregion
 
     #region DisposeAsync

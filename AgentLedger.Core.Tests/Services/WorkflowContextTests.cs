@@ -469,6 +469,36 @@ public class WorkflowContextTests
         run.Error.ShouldNotBeNull().Type.ShouldBe(typeof(ArgumentOutOfRangeException).FullName);
     }
 
+    // A host whose lease ended must not ask a person: the next host that claims the run asks, with a
+    // deadline that starts then.
+    [Fact]
+    public async Task WaitForApprovalAsync_WhenTheLeaseEnded_ShouldNotStoreTheApproval()
+    {
+        // Arrange
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, bool>("approving", async (context, _, token) =>
+        {
+            if (runId == Guid.Empty)
+            {
+                runId = context.RunId;
+                EndTheLeaseWithoutATimer();
+            }
+
+            return await context.WaitForApprovalAsync("approve", "Refund 25 EUR?", TimeSpan.FromHours(1), token) is ApprovalDecision.Approved;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, 1, TestToken));
+        var afterTheEnd = await _journal.GetStepsAsync(runId, TestToken);
+        var run = await _sut.ResumeAsync(runId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        afterTheEnd.ShouldBeEmpty();
+        run.Status.ShouldBe(RunStatus.Waiting);
+    }
+
     #endregion
 
     #region CallToolAsync
@@ -1176,6 +1206,67 @@ public class WorkflowContextTests
         tool.Checks.ShouldHaveSingleItem();
     }
 
+    // A started record that is written after the end of the lease says that a payment may have been made.
+    // For a tool that has no check the next host would stop the run with an unknown outcome, although
+    // nobody called the tool.
+    [Fact]
+    public async Task CallToolAsync_WhenTheLeaseEndedBeforeAnUnsafeCall_ShouldLeaveNoStartedRecord()
+    {
+        // Arrange
+        var tool = new FakePaymentTool(ToolPolicy.NeverRetried);
+        var endedRunId = Guid.Empty;
+        var workflow = CreatePaymentWorkflow(tool, beforeEachCall: () =>
+        {
+            if (_lastRunId != endedRunId)
+            {
+                endedRunId = _lastRunId;
+                EndTheLeaseWithoutATimer();
+            }
+        });
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.StartAsync(workflow, s_payment, TestToken));
+        var afterTheEnd = await _journal.GetStepsAsync(_lastRunId, TestToken);
+        var run = await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        afterTheEnd.ShouldBeEmpty();
+        run.Status.ShouldBe(RunStatus.Completed);
+        tool.Calls.ShouldHaveSingleItem();
+    }
+
+    // Another host may hold the run already and settle the same call, so a host whose lease ended must
+    // leave the check to it.
+    [Fact]
+    public async Task CallToolAsync_WhenTheLeaseEndedBeforeACheck_ShouldLeaveTheCheckToTheNextHost()
+    {
+        // Arrange
+        using var hostStopping = new CancellationTokenSource();
+        var tool = new FakePaymentTool(ToolPolicy.Checkable) { Failure = PaymentFailure.TimeOutAfterCharging, StopHostAfterCharging = hostStopping };
+        var executions = 0;
+        var workflow = CreatePaymentWorkflow(tool, beforeEachCall: () =>
+        {
+            if (++executions == 2)
+            {
+                EndTheLeaseWithoutATimer();
+            }
+        });
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.StartAsync(workflow, s_payment, hostStopping.Token));
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeAsync(_lastRunId, TestToken));
+        var checksAfterTheEnd = tool.Checks.Count;
+        var run = await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        checksAfterTheEnd.ShouldBe(0);
+        run.Status.ShouldBe(RunStatus.Completed);
+        tool.Checks.ShouldHaveSingleItem();
+        tool.Charges.ShouldHaveSingleItem();
+    }
+
     // A tool or a chat client that breaks the rules is a mistake in the code, which a deployment
     // fixes. A workflow that catches everything must not complete the run with a fallback first.
     [Theory]
@@ -1565,13 +1656,21 @@ public class WorkflowContextTests
         return new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, new WorkflowRunnerOptions { LeaseDuration = TimeSpan.FromMinutes(5) });
     }
 
+    // Moves the clock past the end of a default lease and fires no timer, as after a pause of the
+    // process: the token of the run is not cancelled yet, so only a look at the clock can stop it.
+    private void EndTheLeaseWithoutATimer()
+    {
+        _timeProvider.AdjustTime(_timeProvider.GetUtcNow().AddSeconds(31));
+    }
+
     // A workflow that charges one order with the tool, and remembers the id of its run, so a test
     // can resume a run whose start was stopped before it returned the id.
-    private DelegateWorkflow<PaymentRequest, PaymentReceipt> CreatePaymentWorkflow(FakePaymentTool tool)
+    private DelegateWorkflow<PaymentRequest, PaymentReceipt> CreatePaymentWorkflow(FakePaymentTool tool, Action? beforeEachCall = null)
     {
         var workflow = new DelegateWorkflow<PaymentRequest, PaymentReceipt>("paying", async (context, input, token) =>
         {
             _lastRunId = context.RunId;
+            beforeEachCall?.Invoke();
             return await context.CallToolAsync(tool, input, token);
         });
         _catalog.Add(workflow);
