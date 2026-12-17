@@ -24,8 +24,8 @@ public sealed class WorkflowRunnerOptions
     /// How long a lease lasts without a renewal. 30 seconds by default.
     /// </summary>
     // 30 seconds: a host that crashed blocks its runs for at most half a minute, after which the next
-    // look of another host's resumer takes them over, while a pause of a healthy host, such as a long garbage collection, stays far
-    // below it.
+    // look of another host's resumer takes them over, while a pause of a healthy host, such as a long
+    // garbage collection, stays far below it.
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>

@@ -73,8 +73,9 @@ public static class ServiceCollectionExtensions
     }
 
     // Npgsql checks a connection string when a connection gets it, for example that it names a host, and
-    // connects only when the connection is opened, which is how the store uses it. The message leaves the reason to the inner exception,
-    // because Npgsql quotes the part it cannot read, and the caller decides where that is logged.
+    // connects only when the connection is opened, which is how the store uses it. The message leaves
+    // the reason to the inner exception, because Npgsql quotes the part it cannot read, and the caller
+    // decides where that is logged.
     private static void EnsureUsable(string connectionString)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
