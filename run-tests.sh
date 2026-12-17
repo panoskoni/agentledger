@@ -23,7 +23,7 @@ for project in *Tests/; do
     continue
   fi
 
-  assembly="$name/bin/$configuration/net10.0/$name.dll"
+  assembly="$name/bin/$configuration/net11.0/$name.dll"
   results_directory="$(pwd)/TestResults/$name"
 
   echo "Running $name."

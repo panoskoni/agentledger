@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using AgentLedger.Samples.RefundAgent.Dtos.Health.Responses;
 using AgentLedger.Samples.RefundAgent.Tests.Fixtures;
 
