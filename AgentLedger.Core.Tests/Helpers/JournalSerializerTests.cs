@@ -97,6 +97,35 @@ public class JournalSerializerTests
         order.ShouldBe(new OrderWithParametersLeftOutWhenEmpty("order-1", Note: null, Discount: 0));
     }
 
+    // The attribute also works on the whole type, and the writer then leaves out every empty property of
+    // it. Such a value must read back too, or a run stops only when the value happens to be empty.
+    [Fact]
+    public void Deserialize_GivenATypeThatLeavesOutWhatIsEmpty_ShouldReadItAsEmpty()
+    {
+        // Arrange
+        var withoutNulls = new OrderWithoutNulls("order-1", Note: null, Amount: 0);
+        var withoutDefaults = new OrderWithoutDefaults("order-1", Note: null, Amount: 0);
+        var withoutNullsJson = JournalSerializer.Serialize(withoutNulls);
+        var withoutDefaultsJson = JournalSerializer.Serialize(withoutDefaults);
+
+        // Act & Assert
+        withoutNullsJson.ShouldBe("""{"OrderId":"order-1","Amount":0}""");
+        withoutDefaultsJson.ShouldBe("""{"OrderId":"order-1"}""");
+        JournalSerializer.Deserialize<OrderWithoutNulls>(withoutNullsJson, "the order").ShouldBe(withoutNulls);
+        JournalSerializer.Deserialize<OrderWithoutDefaults>(withoutDefaultsJson, "the order").ShouldBe(withoutDefaults);
+    }
+
+    // What such a type always writes is still missed: a number that cannot be null, and a property whose
+    // own attribute says that it is never left out.
+    [Theory]
+    [InlineData(typeof(OrderWithoutNulls), """{"OrderId":"order-1","Note":"Gift"}""")]
+    [InlineData(typeof(OrderWithAnAmountThatIsAlwaysWritten), """{"OrderId":"order-1"}""")]
+    public void Deserialize_GivenATypeThatLeavesOutWhatIsEmpty_ShouldStillMissWhatItAlwaysWrites(Type type, string json)
+    {
+        // Act & Assert
+        Should.Throw<AgentLedgerException>(() => Deserialize(type, json)).ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+    }
+
     // A later version of a package can add a member to its types. A host on the older version must still
     // go on with the run, during a rolling upgrade and after a rollback, wherever the type appears.
     [Fact]
@@ -251,6 +280,15 @@ public class JournalSerializerTests
         string OrderId,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] decimal Discount);
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    private sealed record OrderWithoutNulls(string OrderId, string? Note, decimal Amount);
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    private sealed record OrderWithoutDefaults(string OrderId, string? Note, decimal Amount);
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    private sealed record OrderWithAnAmountThatIsAlwaysWritten(string OrderId, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] decimal Amount);
 
     private sealed record DecidedOrder(string OrderId, ApprovalDecision Decision);
 

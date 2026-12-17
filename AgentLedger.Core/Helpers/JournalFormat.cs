@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -79,14 +80,30 @@ internal sealed class JournalFormat
 
         // A parameter whose property is left out when it is null or the default is missing for
         // exactly that reason, so its default is the value that was recorded.
-        foreach (var property in typeInfo.Properties.Where(property => property.AssociatedParameter is not null && IsLeftOutWhenEmpty(property)))
+        foreach (var property in typeInfo.Properties.Where(property => property.AssociatedParameter is not null && IsLeftOutWhenEmpty(typeInfo, property)))
         {
             property.IsRequired = false;
         }
     }
 
-    private static bool IsLeftOutWhenEmpty(JsonPropertyInfo property)
+    private static bool IsLeftOutWhenEmpty(JsonTypeInfo typeInfo, JsonPropertyInfo property)
     {
-        return property.AttributeProvider?.GetCustomAttributes(typeof(JsonIgnoreAttribute), inherit: true) is [JsonIgnoreAttribute { Condition: JsonIgnoreCondition.WhenWritingNull or JsonIgnoreCondition.WhenWritingDefault }];
+        return IgnoreConditionOf(typeInfo, property) switch
+        {
+            JsonIgnoreCondition.WhenWritingDefault => true,
+
+            // On a type, this condition says nothing about a number, which is always written.
+            JsonIgnoreCondition.WhenWritingNull => !property.PropertyType.IsValueType || Nullable.GetUnderlyingType(property.PropertyType) is not null,
+            _ => false
+        };
+    }
+
+    // The attribute of the property decides, and without one that of the type that is written; the
+    // serializer does not look at the base classes of the type.
+    private static JsonIgnoreCondition? IgnoreConditionOf(JsonTypeInfo typeInfo, JsonPropertyInfo property)
+    {
+        var ofTheProperty = property.AttributeProvider?.GetCustomAttributes(typeof(JsonIgnoreAttribute), inherit: true).OfType<JsonIgnoreAttribute>().FirstOrDefault();
+
+        return (ofTheProperty ?? typeInfo.Type.GetCustomAttribute<JsonIgnoreAttribute>(inherit: false))?.Condition;
     }
 }
