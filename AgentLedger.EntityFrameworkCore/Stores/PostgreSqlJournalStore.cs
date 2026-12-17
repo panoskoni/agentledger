@@ -16,18 +16,36 @@ namespace AgentLedger.EntityFrameworkCore.Stores;
 ///   singleton that holds no connection between calls.
 /// - A write locks the row of its run first (<c>FOR UPDATE</c>), so the checks of the fencing token
 ///   and of the position and the write are one atomic operation per run.
+/// - A new run is one <c>INSERT ... ON CONFLICT DO NOTHING</c>, so an id that exists already is an
+///   answer instead of an error, also when two hosts create the run at the same moment.
 /// - A claim is one <c>UPDATE ... RETURNING</c>, and the claim of a resumer skips the rows another
 ///   transaction is claiming (<c>FOR UPDATE SKIP LOCKED</c>), so two hosts never get the same run.
 /// </remarks>
 public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContext> contextFactory) : IJournalStore
 {
-    public async Task CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
+    public async Task<RunCreation> CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
 
+        // Raw SQL, because EF Core has no insert that skips an existing row: it would fail on the
+        // primary key and log two errors for a normal outcome. A column added to the table has to be
+        // added here too. The times are in UTC, because raw SQL parameters skip the conversion of
+        // the model.
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        context.Runs.Add(ToEntity(run, lease));
-        await context.SaveChangesAsync(cancellationToken);
+        var created = await context.Database.ExecuteSqlAsync(
+            $"""
+            INSERT INTO agentledger.runs (
+                run_id, workflow_name, input_json, status, output_json, error_type, error_message,
+                created_at, updated_at, wait_until, trace_parent, lease_owner, lease_expires_at, fencing_token)
+            VALUES (
+                {run.RunId}, {run.WorkflowName}, {run.InputJson}, {(short)run.Status}, {run.OutputJson}, {run.Error?.Type}, {run.Error?.Message},
+                {run.CreatedAt.ToUniversalTime()}, {run.UpdatedAt.ToUniversalTime()}, {run.WaitUntil?.ToUniversalTime()}, {run.TraceParent},
+                {lease?.Owner}, {lease?.ExpiresAt.ToUniversalTime()}, {lease?.FencingToken ?? 0})
+            ON CONFLICT (run_id) DO NOTHING
+            """,
+            cancellationToken);
+
+        return created == 1 ? new RunCreation.Created() : new RunCreation.AlreadyExists();
     }
 
     public async Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)
@@ -250,27 +268,6 @@ public sealed class PostgreSqlJournalStore(IDbContextFactory<AgentLedgerDbContex
     private static RunLease ToLease(ClaimedRun claimed, string owner, DateTimeOffset expiresAt)
     {
         return new RunLease { RunId = claimed.RunId, Owner = owner, FencingToken = claimed.FencingToken, ExpiresAt = expiresAt };
-    }
-
-    private static RunEntity ToEntity(WorkflowRun run, RunLease? lease)
-    {
-        return new RunEntity
-        {
-            RunId = run.RunId,
-            WorkflowName = run.WorkflowName,
-            InputJson = run.InputJson,
-            Status = run.Status,
-            OutputJson = run.OutputJson,
-            ErrorType = run.Error?.Type,
-            ErrorMessage = run.Error?.Message,
-            CreatedAt = run.CreatedAt,
-            UpdatedAt = run.UpdatedAt,
-            WaitUntil = run.WaitUntil,
-            TraceParent = run.TraceParent,
-            LeaseOwner = lease?.Owner,
-            LeaseExpiresAt = lease?.ExpiresAt,
-            FencingToken = lease?.FencingToken ?? 0
-        };
     }
 
     private static WorkflowRun ToRun(RunEntity entity)

@@ -23,8 +23,9 @@ public sealed class PostgreSqlJournalStoreTests(PostgreSqlFixture fixture) : IAs
 
     #region CreateRunAsync
 
-    // Every field must come back as it went in, and the JSON character for character, because a
-    // polymorphic value needs its type marker first and jsonb would reorder it.
+    // Every field must come back as it went in, because the insert names its columns by hand. The
+    // JSON must come back character for character, because a polymorphic value needs its type
+    // marker first and jsonb would reorder it.
     [Fact]
     public async Task CreateRunAsync_GivenARun_ShouldReadItBackUnchanged()
     {
@@ -34,6 +35,8 @@ public sealed class PostgreSqlJournalStoreTests(PostgreSqlFixture fixture) : IAs
         {
             InputJson = """{"$decision":"approved","DecidedBy":"alice@example.com","Comment":null}""",
             Status = RunStatus.Waiting,
+            OutputJson = """{"b":1,"a":2}""",
+            UpdatedAt = s_now.AddMinutes(1),
             Error = new RecordedError("System.TimeoutException", "The payment API did not answer in time."),
             WaitUntil = s_now.AddDays(1),
             TraceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
@@ -70,6 +73,41 @@ public sealed class PostgreSqlJournalStoreTests(PostgreSqlFixture fixture) : IAs
         // Assert
         stored.ShouldBe(run);
         lease.ShouldNotBeNull().ExpiresAt.ShouldBe(s_now + s_leaseDuration);
+    }
+
+    // A caller that creates a run a second time must learn that it exists, and the first run must
+    // stay as it is.
+    [Fact]
+    public async Task CreateRunAsync_GivenAnIdThatExists_ShouldSayItExistsAndChangeNothing()
+    {
+        // Arrange
+        var sut = await CreateStoreAsync();
+        var first = await sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+
+        // Act
+        var second = await sut.CreateRunAsync(CreateRun() with { InputJson = "5" }, cancellationToken: TestToken);
+
+        // Assert
+        first.ShouldBeOfType<RunCreation.Created>();
+        second.ShouldBeOfType<RunCreation.AlreadyExists>();
+        (await sut.GetRunAsync(s_runId, TestToken)).ShouldBe(CreateRun());
+    }
+
+    // Two hosts that create the same run at the same moment must not both believe it is theirs;
+    // the database has to choose exactly one.
+    [Fact]
+    public async Task CreateRunAsync_GivenConcurrentCallersWithOneId_ShouldCreateTheRunOnce()
+    {
+        // Arrange
+        var sut = await CreateStoreAsync();
+
+        // Act
+        var creations = await Task.WhenAll(Enumerable.Range(0, 8).Select(index =>
+            Task.Run(() => sut.CreateRunAsync(CreateRun() with { InputJson = $"{index}" }, cancellationToken: TestToken), TestToken)));
+
+        // Assert
+        creations.Count(creation => creation is RunCreation.Created).ShouldBe(1);
+        creations.Count(creation => creation is RunCreation.AlreadyExists).ShouldBe(7);
     }
 
     #endregion

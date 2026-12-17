@@ -89,7 +89,7 @@ public class WorkflowRunner : IWorkflowRunner
 
         // Stored without a lease, so the first resumer that looks claims it.
         var run = CreateRun(workflow, input);
-        await _journal.CreateRunAsync(run, lease: null, cancellationToken);
+        EnsureCreated(run, await _journal.CreateRunAsync(run, lease: null, cancellationToken));
         _logger.LogInformation("Enqueued run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
 
         return run.RunId;
@@ -116,7 +116,7 @@ public class WorkflowRunner : IWorkflowRunner
         {
             await TrackExecutionAsync(activity, run.WorkflowName, async () =>
             {
-                await _journal.CreateRunAsync(run, lease, cancellationToken);
+                EnsureCreated(run, await _journal.CreateRunAsync(run, lease, cancellationToken));
                 _logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
 
                 return await RunUnderLeaseAsync(
@@ -278,6 +278,16 @@ public class WorkflowRunner : IWorkflowRunner
             // of a run that starts inline.
             TraceParent = RunTelemetry.CurrentTraceParent()
         };
+    }
+
+    // The runner makes the id of every run itself, so an existing run means a clash of two new ids;
+    // executing it would mix two runs in one journal.
+    private static void EnsureCreated(WorkflowRun run, RunCreation creation)
+    {
+        if (creation is not RunCreation.Created)
+        {
+            throw new InvalidOperationException($"A run with the id {run.RunId} exists already, so the new run was not stored.");
+        }
     }
 
     private static void EnsureOutcomeUnknown(WorkflowRun run)

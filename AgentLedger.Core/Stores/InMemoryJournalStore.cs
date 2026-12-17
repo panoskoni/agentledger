@@ -20,7 +20,7 @@ public sealed class InMemoryJournalStore : IJournalStore
     private readonly Lock _lock = new();
     private readonly Dictionary<Guid, RunEntry> _runs = [];
 
-    public Task CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
+    public Task<RunCreation> CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
 
@@ -33,13 +33,10 @@ public sealed class InMemoryJournalStore : IJournalStore
                 FencingToken = lease?.FencingToken ?? 0
             };
 
-            if (!_runs.TryAdd(run.RunId, entry))
-            {
-                throw new InvalidOperationException($"A run with the id {run.RunId} already exists.");
-            }
+            return Task.FromResult<RunCreation>(_runs.TryAdd(run.RunId, entry)
+                ? new RunCreation.Created()
+                : new RunCreation.AlreadyExists());
         }
-
-        return Task.CompletedTask;
     }
 
     public Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)

@@ -78,7 +78,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
         _afterNextClaim = action;
     }
 
-    public Task CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
+    public Task<RunCreation> CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default)
     {
         return inner.CreateRunAsync(run, lease, cancellationToken);
     }

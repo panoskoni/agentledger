@@ -18,6 +18,29 @@ public class InMemoryJournalStoreTests
     // Every call passes the test's token, so a cancelled test run stops quickly.
     private static CancellationToken TestToken => TestContext.Current.CancellationToken;
 
+    #region CreateRunAsync
+
+    // A caller that creates a run a second time must learn that it exists, and the first run, its
+    // lease included, must stay as it is, or the second caller would execute it as well.
+    [Fact]
+    public async Task CreateRunAsync_GivenAnIdThatExists_ShouldSayItExistsAndChangeNothing()
+    {
+        // Arrange
+        var first = await _sut.CreateRunAsync(CreateRun(), cancellationToken: TestToken);
+        await _sut.AppendStepAsync(CreateStep(sequence: 0, name: "first"), fencingToken: 0, TestToken);
+
+        // Act
+        var second = await _sut.CreateRunAsync(CreateRun() with { InputJson = "5" }, cancellationToken: TestToken);
+
+        // Assert
+        first.ShouldBeOfType<RunCreation.Created>();
+        second.ShouldBeOfType<RunCreation.AlreadyExists>();
+        (await _sut.GetRunAsync(s_runId, TestToken)).ShouldBe(CreateRun());
+        (await _sut.GetStepsAsync(s_runId, TestToken)).ShouldHaveSingleItem();
+    }
+
+    #endregion
+
     #region TryClaimRunAsync
 
     // A run that nobody holds can be claimed, and the claim gets the next fencing token.

@@ -18,17 +18,22 @@ namespace AgentLedger.Common.Abstractions;
 public interface IJournalStore
 {
     /// <summary>
-    /// Stores a new run, with the lease of the host that starts it, if any.
+    /// Stores a new run, with the lease of the host that starts it, if any, unless a run with the
+    /// same id exists.
     /// </summary>
     /// <remarks>
-    /// A run created without a lease has the fencing token 0, and one created with a lease has the
-    /// token of that lease, which the runner sets to 1; the runner reads a token above 1, a run that
-    /// was claimed before, as a resume in its telemetry.
+    /// - The check of the id and the write must be one atomic operation, so of two callers that
+    ///   create the same run at the same moment exactly one gets <see cref="RunCreation.Created"/>.
+    /// - An existing run is a normal outcome and changes nothing: neither the run nor its lease.
+    /// - A run created without a lease has the fencing token 0, and one created with a lease has the
+    ///   token of that lease, which the runner sets to 1; the runner reads a token above 1, a run
+    ///   that was claimed before, as a resume in its telemetry.
     /// </remarks>
     /// <param name="run">The run.</param>
     /// <param name="lease">The lease the run is created with; <c>null</c> for a run that a resumer claims later.</param>
     /// <param name="cancellationToken">Stops the write.</param>
-    Task CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default);
+    /// <returns>Whether the run was stored or existed already.</returns>
+    Task<RunCreation> CreateRunAsync(WorkflowRun run, RunLease? lease = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Returns a run, or <c>null</c> when no run has the id.
