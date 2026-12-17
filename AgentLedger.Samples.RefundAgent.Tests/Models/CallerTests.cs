@@ -19,7 +19,7 @@ public class CallerTests
         var caller = Caller.FromUser(user);
 
         // Assert
-        caller.ShouldBe(new Caller("1", "Alice Smith"));
+        caller.ShouldBe(new Caller("1", "Alice Smith", IsMachine: false));
     }
 
     // A client credentials token names only the client; the prefix keeps it apart from any subject.
@@ -33,7 +33,22 @@ public class CallerTests
         var caller = Caller.FromUser(user);
 
         // Assert
-        caller.ShouldBe(new Caller("client:1", "client:1"));
+        caller.ShouldBe(new Caller("client:1", "client:1", IsMachine: true));
+    }
+
+    // Some providers give a machine its client id as the subject. Taken for a user, a client with the
+    // id of a user would own that user's refunds and could be named as an approver.
+    [Fact]
+    public void FromUser_GivenASubjectThatIsTheClientId_ShouldTreatTheCallerAsAMachine()
+    {
+        // Arrange
+        var user = User(("sub", "refund-importer"), ("client_id", "refund-importer"));
+
+        // Act
+        var caller = Caller.FromUser(user);
+
+        // Assert
+        caller.ShouldBe(new Caller("client:refund-importer", "client:refund-importer", IsMachine: true));
     }
 
     // A user without a name in the token is still shown as somebody.
@@ -47,7 +62,7 @@ public class CallerTests
         var caller = Caller.FromUser(user);
 
         // Assert
-        caller.ShouldBe(new Caller("1", "1"));
+        caller.ShouldBe(new Caller("1", "1", IsMachine: false));
     }
 
     // A token that names nobody cannot own a refund, so the policy refuses it.
