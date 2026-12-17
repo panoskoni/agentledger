@@ -11,6 +11,7 @@ import {
 } from '../api/refunds';
 import type { ApprovalDecision, RefundRun } from '../api/types';
 import { isActive } from '../utils/status';
+import { confirmSession } from './session';
 
 /** How often the details page asks again while a run is still moving. */
 export const pollIntervalMs = 2000;
@@ -44,7 +45,12 @@ export function useCaller(enabled: boolean) {
 
 /** The public counts of the landing page. */
 export function useSummary() {
-  return useQuery({ queryKey: queryKeys.summary, queryFn: getSummary });
+  return useQuery({
+    queryKey: queryKeys.summary,
+    queryFn: getSummary,
+    // It needs no session, so a 401 of the agent says nothing about the one of the user.
+    meta: { anonymous: true },
+  });
 }
 
 /** The refunds of the signed-in user. */
@@ -70,7 +76,10 @@ export function useApprovals(enabled: boolean) {
 export function useCreateRefund() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: createRefund,
+    mutationFn: async (text: string) => {
+      await confirmSession(queryClient);
+      return createRefund(text);
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.refunds }),
   });
 }
@@ -79,8 +88,10 @@ export function useCreateRefund() {
 export function useDecideApproval() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ runId, decision }: { runId: string; decision: ApprovalDecision }) =>
-      decideApproval(runId, decision),
+    mutationFn: async ({ runId, decision }: { runId: string; decision: ApprovalDecision }) => {
+      await confirmSession(queryClient);
+      return decideApproval(runId, decision);
+    },
     onSuccess: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.approvals }),

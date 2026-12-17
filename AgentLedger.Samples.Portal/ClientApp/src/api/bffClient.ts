@@ -28,13 +28,10 @@ export const browser = {
   reload(): void {
     window.location.reload();
   },
-  currentPath(): string {
-    return `${window.location.pathname}${window.location.search}`;
-  },
 };
 
 /** Starts the sign-in at the identity provider, coming back to the given path afterwards. */
-export function signIn(returnUrl: string = browser.currentPath()): void {
+export function signIn(returnUrl: string): void {
   browser.assign(signInUrl(returnUrl));
 }
 

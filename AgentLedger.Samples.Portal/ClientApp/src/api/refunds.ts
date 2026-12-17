@@ -1,4 +1,4 @@
-import { requestJson, signIn, UnauthorizedError } from './bffClient';
+import { requestJson } from './bffClient';
 import type {
   ApprovalDecision,
   ApprovalItem,
@@ -12,26 +12,12 @@ import type {
   RefundSummary,
 } from './types';
 
-/**
- * Calls the refund endpoints that need the user's token. A 401 on a read means the session ended,
- * so the user goes to the sign-in and comes back to the same page.
- */
-async function requestRefunds<T>(path: string, init?: RequestInit): Promise<T> {
-  try {
-    return await requestJson<T>(`/api/refunds${path}`, init);
-  } catch (error) {
-    if (error instanceof UnauthorizedError) {
-      signIn();
-    }
-
-    throw error;
-  }
+/** Reads from the refund endpoints, with the token of the user behind the session. */
+function requestRefunds<T>(path: string): Promise<T> {
+  return requestJson<T>(`/api/refunds${path}`);
 }
 
-/**
- * Sends a change to the refund endpoints. A 401 is thrown without leaving the page, so the form
- * keeps what the user typed and the error offers the sign-in instead.
- */
+/** Sends a change to the refund endpoints. */
 function sendRefunds<T>(path: string, body: unknown): Promise<T> {
   return requestJson<T>(`/api/refunds${path}`, { method: 'POST', body: JSON.stringify(body) });
 }

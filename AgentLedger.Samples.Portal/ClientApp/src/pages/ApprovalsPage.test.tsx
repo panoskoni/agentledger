@@ -122,7 +122,7 @@ describe('ApprovalsPage', () => {
     // Assert
     const alert = await within(card).findByRole('alert');
     expect(alert).toHaveTextContent('Your session has ended. Sign in again to continue.');
-    expect(within(alert).getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    expect(within(alert).getByRole('link', { name: 'Sign in (new tab)' })).toBeInTheDocument();
     expect(assign).not.toHaveBeenCalled();
     expect(comment).toHaveValue('Checked with the customer');
   });
