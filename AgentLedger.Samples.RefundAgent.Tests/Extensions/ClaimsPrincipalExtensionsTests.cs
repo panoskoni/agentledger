@@ -28,4 +28,27 @@ public class ClaimsPrincipalExtensionsTests
     }
 
     #endregion
+
+    #region IsIssuedToAny
+
+    // Client ids are opaque, so only the exact id counts; a token without one could be anybody's.
+    [Theory]
+    [InlineData("portal", true)]
+    [InlineData("Portal", false)]
+    [InlineData("portal-2", false)]
+    [InlineData(null, false)]
+    public void IsIssuedToAny_GivenTheClientOfAToken_ShouldAcceptOnlyTheExactId(string? clientId, bool expected)
+    {
+        // Arrange
+        Claim[] claims = clientId is null ? [] : [new Claim("client_id", clientId)];
+        var user = new ClaimsPrincipal(new ClaimsIdentity(claims, authenticationType: "Bearer"));
+
+        // Act
+        var isIssuedToAny = user.IsIssuedToAny(["importer", "portal"]);
+
+        // Assert
+        isIssuedToAny.ShouldBe(expected);
+    }
+
+    #endregion
 }

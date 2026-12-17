@@ -216,6 +216,39 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 
+    // Anybody can get a token for this audience and scope from the public demo server, through another
+    // of its clients. The token is genuine, so the answer is 403; it must not open the API, whoever
+    // it names.
+    [Fact]
+    public async Task ListRefundsAsync_GivenATokenOfAnUnknownClient_ShouldReturnForbidden()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice with { ClientId = "some-other-client" });
+        var machine = _factory.CreateClient(TestCaller.Client("some-other-client"));
+
+        // Act
+        var ofAUser = await alice.GetAsync("/refunds", TestToken);
+        var ofAMachine = await machine.GetAsync("/refunds", TestToken);
+
+        // Assert
+        ofAUser.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        ofAMachine.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    // A token that does not say which client asked for it cannot be one of the known ones.
+    [Fact]
+    public async Task ListRefundsAsync_GivenATokenWithoutAClient_ShouldReturnForbidden()
+    {
+        // Arrange
+        var client = _factory.CreateClient(TestTokens.Alice with { ClientId = null });
+
+        // Act
+        var response = await client.GetAsync("/refunds", TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
     // The list is the page of one customer; the refunds of another customer must never appear in it.
     [Fact]
     public async Task ListRefundsAsync_GivenRefundsOfTwoUsers_ShouldListOnlyTheCallersOwnNewestFirst()

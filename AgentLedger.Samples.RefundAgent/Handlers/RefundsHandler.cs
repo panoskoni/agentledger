@@ -20,8 +20,9 @@ namespace AgentLedger.Samples.RefundAgent.Handlers;
 /// Starts refunds, shows their runs, and takes the decisions and settlements of approvers.
 /// </summary>
 /// <remarks>
-/// - Every endpoint needs an access token with the scope <c>api</c>: without a valid token the
-///   answer is 401, without the scope 403.
+/// - Every endpoint needs an access token with the scope <c>api</c>, issued to a client of
+///   <c>Authentication:AllowedClients</c>: without a valid token the answer is 401, without the
+///   scope or from another client 403.
 /// - The caller is the <c>sub</c> of a user, or <c>client:</c> and the <c>client_id</c> of a machine
 ///   caller. A caller sees only their own refunds; the approvers of <c>Refunds:Approvers</c> see
 ///   every refund, and only they decide and settle.

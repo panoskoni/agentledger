@@ -17,4 +17,12 @@ public sealed class ApiAuthenticationOptions
     /// The audience every access token must name. <c>api</c> by default.
     /// </summary>
     public string Audience { get; init; } = "api";
+
+    /// <summary>
+    /// The clients whose access tokens the refund endpoints accept, by their <c>client_id</c>. The
+    /// token of any other client is answered with 403, and the host does not start without one.
+    /// </summary>
+    // The audience alone lets every client of the identity provider in, and on the public demo server
+    // that is anybody. Empty by default, so a host says whom it trusts instead of trusting everybody.
+    public string[] AllowedClients { get; init; } = [];
 }

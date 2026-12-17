@@ -87,6 +87,9 @@ internal sealed class RefundAgentFactory : WebApplicationFactory<Program>
         // Through the key compose sets, so a renamed key or a broken binding fails the tests. Bob
         // approves; Alice, Carol and the machine caller do not.
         builder.UseSetting("Refunds:Approvers:0", TestTokens.Bob.Id);
+
+        // Next to the client of the users, which appsettings.json allows at index 0.
+        builder.UseSetting("Authentication:AllowedClients:1", TestTokens.Machine.ClientId);
         builder.ConfigureTestServices(services =>
         {
             // The issuer and its key come from here instead of the discovery document of the demo
