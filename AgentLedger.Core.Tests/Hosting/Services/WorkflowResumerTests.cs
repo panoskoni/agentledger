@@ -191,7 +191,8 @@ public class WorkflowResumerTests
         services.AddAgentLedger();
         services.AddAgentLedgerWorkflow<CountingWorkflow>();
         services.AddAgentLedgerWorkflow<RefundApprovalWorkflow>();
-        services.AddAgentLedgerResumer(new ResumerOptions { PollInterval = s_pollInterval });
+        services.AddAgentLedgerResumer();
+        services.Configure<ResumerOptions>(options => options.PollInterval = s_pollInterval);
 
         return services.BuildServiceProvider(validateScopes: true);
     }

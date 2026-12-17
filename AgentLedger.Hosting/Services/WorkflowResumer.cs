@@ -4,6 +4,7 @@ using AgentLedger.Hosting.Options;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentLedger.Hosting.Services;
 
@@ -18,21 +19,26 @@ namespace AgentLedger.Hosting.Services;
 internal sealed class WorkflowResumer(
     WorkflowRunner runner,
     TimeProvider timeProvider,
-    ResumerOptions options,
+    IOptions<ResumerOptions> options,
     ILogger<WorkflowResumer>? logger = null) : BackgroundService
 {
     private readonly ILogger _logger = logger ?? NullLogger<WorkflowResumer>.Instance;
 
+    // Read once, so a wrong value fails the creation of the service and with it the start of the host.
+    private readonly TimeSpan _pollInterval = options.Value.PollInterval;
+    private readonly int _maxRunsPerPoll = options.Value.MaxRunsPerPoll;
+    private readonly int _maxConcurrentRuns = options.Value.MaxConcurrentRuns;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var slots = new SemaphoreSlim(options.MaxConcurrentRuns);
+        using var slots = new SemaphoreSlim(_maxConcurrentRuns);
         List<Task> resumes = [];
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                var freeSlots = Math.Min(slots.CurrentCount, options.MaxRunsPerPoll);
+                var freeSlots = Math.Min(slots.CurrentCount, _maxRunsPerPoll);
                 if (freeSlots > 0)
                 {
                     // Neither the claim nor the slots take the stopping token: a claim cancelled
@@ -59,12 +65,12 @@ internal sealed class WorkflowResumer(
             catch (Exception exception)
             {
                 // A store that fails for a moment is asked again at the next look.
-                _logger.LogWarning(exception, "The resumer could not claim runs; it looks again in {PollInterval}.", options.PollInterval);
+                _logger.LogWarning(exception, "The resumer could not claim runs; it looks again in {PollInterval}.", _pollInterval);
             }
 
             try
             {
-                await Task.Delay(options.PollInterval, timeProvider, stoppingToken);
+                await Task.Delay(_pollInterval, timeProvider, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

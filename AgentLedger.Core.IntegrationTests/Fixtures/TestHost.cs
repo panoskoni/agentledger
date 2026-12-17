@@ -44,14 +44,19 @@ public sealed class TestHost : IAsyncDisposable
 
         // The default lease of 30 seconds, so a slow CI machine cannot let a lease expire under a
         // healthy run; a test that needs a lease to expire claims one of its own.
-        services.AddSingleton(new WorkflowRunnerOptions { Owner = owner });
+        services.Configure<WorkflowRunnerOptions>(options => options.Owner = owner);
         services.AddAgentLedger();
         services.AddAgentLedgerPostgreSql(connectionString);
         services.AddAgentLedgerWorkflow<LoggingWorkflow>();
         services.AddAgentLedgerWorkflow<RefundApprovalWorkflow>();
 
         // A short interval, so the tests do not wait for the resumer.
-        services.AddAgentLedgerResumer(new ResumerOptions { PollInterval = TimeSpan.FromMilliseconds(100), MaxRunsPerPoll = 5, MaxConcurrentRuns = 4 });
+        services.AddAgentLedgerResumer();
+        services.Configure<ResumerOptions>(options =>
+        {
+            options.PollInterval = TimeSpan.FromMilliseconds(100);
+            options.MaxRunsPerPoll = 5;
+        });
 
         var provider = services.BuildServiceProvider(validateScopes: true);
         await provider.MigrateAgentLedgerDatabaseAsync(TestContext.Current.CancellationToken);

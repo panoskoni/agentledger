@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Core.Helpers;
@@ -10,6 +11,8 @@ using AgentLedger.Hosting.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace AgentLedger.Hosting.Extensions;
 
@@ -33,9 +36,11 @@ public static class ServiceCollectionExtensions
     ///   the in-memory store loses every run when the process ends.
     /// - Logging comes from the host when it registers it, as a generic host and a web host do;
     ///   without it the runner logs nothing.
-    /// - The runner uses a <see cref="WorkflowRunnerOptions"/> the host registered, or the defaults.
-    /// - A generic host checks the names of the registered workflows when it starts, so a
-    ///   duplicated name fails the start with <c>AGLC0101-03</c>.
+    /// - <c>services.Configure&lt;WorkflowRunnerOptions&gt;(...)</c>, before or after this call, changes
+    ///   the lease settings of the runner.
+    /// - A generic host checks the options and the names of the registered workflows when it starts:
+    ///   a wrong value fails the start with an <see cref="OptionsValidationException"/>, and a
+    ///   duplicated name with <c>AGLC0101-03</c>.
     /// </remarks>
     /// <param name="services">The host's service collection.</param>
     /// <returns>The same service collection, so calls can be chained.</returns>
@@ -46,7 +51,9 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IJournalStore, InMemoryJournalStore>();
         services.TryAddSingleton<IWorkflowCatalog, ServiceProviderWorkflowCatalog>();
-        services.TryAddSingleton<WorkflowRunner>();
+        services.AddOptions<WorkflowRunnerOptions>().ValidateOnStart();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<WorkflowRunnerOptions>, WorkflowRunnerOptionsValidator>());
+        services.TryAddSingleton(CreateRunner);
         services.TryAddSingleton<IWorkflowRunner>(provider => provider.GetRequiredService<WorkflowRunner>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, WorkflowCatalogValidator>());
 
@@ -62,20 +69,18 @@ public static class ServiceCollectionExtensions
     ///   starts and stops it.
     /// - With the in-memory store it resumes only the runs of this process; with the PostgreSQL
     ///   store every host that shares the database can take over the runs of a host that crashed.
+    /// - <c>services.Configure&lt;ResumerOptions&gt;(...)</c>, before or after this call, changes how often
+    ///   it looks and how many runs it executes at once. A wrong value fails the start of the host
+    ///   with an <see cref="OptionsValidationException"/>.
     /// </remarks>
     /// <param name="services">The host's service collection.</param>
-    /// <param name="options">How often the resumer looks and how many runs it executes at once; <c>null</c> for the defaults.</param>
     /// <returns>The same service collection, so calls can be chained.</returns>
-    public static IServiceCollection AddAgentLedgerResumer(this IServiceCollection services, ResumerOptions? options = null)
+    public static IServiceCollection AddAgentLedgerResumer(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        var resumerOptions = options ?? new ResumerOptions();
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(resumerOptions.PollInterval, TimeSpan.Zero, nameof(options));
-        ArgumentOutOfRangeException.ThrowIfLessThan(resumerOptions.MaxRunsPerPoll, 1, nameof(options));
-        ArgumentOutOfRangeException.ThrowIfLessThan(resumerOptions.MaxConcurrentRuns, 1, nameof(options));
-
-        services.TryAddSingleton(resumerOptions);
+        services.AddOptions<ResumerOptions>().ValidateOnStart();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ResumerOptions>, ResumerOptionsValidator>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, WorkflowResumer>());
 
         return services;
@@ -111,5 +116,18 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(new WorkflowRegistration(typeof(TWorkflow)));
 
         return services;
+    }
+
+    // Built here, because the constructor takes the options themselves: a runner also works without a
+    // host, and AgentLedger.Core should not ask such a caller for an IOptions.
+    private static WorkflowRunner CreateRunner(IServiceProvider services)
+    {
+        return new WorkflowRunner(
+            services.GetRequiredService<IJournalStore>(),
+            services.GetRequiredService<IWorkflowCatalog>(),
+            services.GetRequiredService<TimeProvider>(),
+            services.GetService<ILogger<WorkflowRunner>>(),
+            services.GetRequiredService<IOptions<WorkflowRunnerOptions>>().Value,
+            services.GetService<IMeterFactory>());
     }
 }
