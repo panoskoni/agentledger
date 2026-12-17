@@ -1141,6 +1141,57 @@ public class WorkflowRunnerTests
         workflow.LastRunId.ShouldBe(Guid.Empty);
     }
 
+    // A run whose input cannot be read back could execute once and never resume, so every way to start
+    // one must refuse it before anything is stored.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task StartAsync_GivenAnInputThatCannotBeReadBack_ShouldStoreNothing(bool enqueue, bool withItsOwnId)
+    {
+        // Arrange
+        var executions = 0;
+        var workflow = new DelegateWorkflow<IReceipt, int>("by-interface", (_, _, _) => Task.FromResult(++executions));
+        _catalog.Add(workflow);
+        var journal = Substitute.For<IJournalStore>();
+        var sut = CreateRunner(journal);
+        var input = new Receipt("payment-1");
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => (enqueue, withItsOwnId) switch
+        {
+            (true, true) => sut.EnqueueAsync(workflow, input, s_chosenRunId, TestToken),
+            (true, false) => sut.EnqueueAsync(workflow, input, TestToken),
+            (false, true) => sut.StartAsync(workflow, input, s_chosenRunId, TestToken),
+            (false, false) => sut.StartAsync(workflow, input, TestToken)
+        });
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        executions.ShouldBe(0);
+        journal.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    // The workflow must see the same input on its first execution as on a resume, or it could take
+    // another branch after a crash.
+    [Fact]
+    public async Task StartAsync_GivenALooseInput_ShouldGiveTheWorkflowWhatAResumeReads()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<object, string>("loose", (_, input, _) => Task.FromResult(input.GetType().Name));
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var startedId = await sut.StartAsync(workflow, 42, TestToken);
+        var resumed = await sut.ResumeAsync(await sut.EnqueueAsync(workflow, 42, TestToken), TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(startedId, TestToken)).ShouldNotBeNull().OutputJson.ShouldBe(resumed.OutputJson);
+        resumed.OutputJson.ShouldBe(JsonSerializer.Serialize(nameof(JsonElement)));
+    }
+
     #endregion
 
     #region EnqueueAsync
@@ -2148,6 +2199,28 @@ public class WorkflowRunnerTests
         run.OutputJson.ShouldBe(JsonSerializer.Serialize(receipts));
     }
 
+    // An output that cannot be read back would stop every resume, and a settled step takes no second
+    // settlement; it must be refused while the outcome is still unknown.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenAnOutputThatCannotBeReadBack_ShouldRefuseItAndKeepTheOutcomeUnknown()
+    {
+        // Arrange
+        var tool = new DelegateTool<PaymentRequest, IReceipt>("charge-card", ToolPolicy.NeverRetried, (_, _, _) => throw new TimeoutException("The payment API did not answer in time."));
+        var workflow = new DelegateWorkflow<PaymentRequest, string>("paying-by-interface", async (context, input, token) => (await context.CallToolAsync(tool, input, token)).PaymentId);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.StartAsync(workflow, new PaymentRequest("order-1", 25.00m), TestToken);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.SettleOutcomeAsync(runId, "charge-card", new OutcomeSettlement<IReceipt>.TookEffect { SettledBy = "alice@example.com", Output = new Receipt("payment-1") }, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.OutcomeUnknown);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().Status.ShouldBe(StepStatus.OutcomeUnknown);
+    }
+
     // A store that fails at either write of a settlement must not strand the run: its outcome is
     // unknown again, at once or after the next resume, and the settlement can be sent again.
     [Theory]
@@ -2196,6 +2269,14 @@ public class WorkflowRunnerTests
     }
 
     #endregion
+
+    // JSON writes a value of this type, but cannot create one when it reads it back.
+    private interface IReceipt
+    {
+        string PaymentId { get; }
+    }
+
+    private sealed record Receipt(string PaymentId) : IReceipt;
 
     /// <summary>
     /// Which of the two writes of a decision or a settlement the store fails.

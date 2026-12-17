@@ -92,7 +92,7 @@ public class WorkflowRunner : IWorkflowRunner
         await EnsureStartableAsync(workflow, cancellationToken);
 
         // Stored without a lease, so the first resumer that looks claims it.
-        var run = CreateRun(workflow, input, NewRunId());
+        var (run, _) = CreateRun(workflow, input, NewRunId());
         if (await _journal.CreateRunAsync(run, lease: null, cancellationToken) is not RunCreation.Created)
         {
             throw RunExistsException(run);
@@ -107,7 +107,8 @@ public class WorkflowRunner : IWorkflowRunner
     {
         EnsureNotEmpty(runId);
         await EnsureStartableAsync(workflow, cancellationToken);
-        await StoreOnceAsync(CreateRun(workflow, input, runId), cancellationToken);
+        var (run, _) = CreateRun(workflow, input, runId);
+        await StoreOnceAsync(run, cancellationToken);
 
         return runId;
     }
@@ -116,11 +117,11 @@ public class WorkflowRunner : IWorkflowRunner
     {
         await EnsureStartableAsync(workflow, cancellationToken);
 
-        var run = CreateRun(workflow, input, NewRunId());
+        var (run, storedInput) = CreateRun(workflow, input, NewRunId());
         ClaimLocally(run.RunId);
         try
         {
-            await ExecuteNewRunAsync(workflow, run, input, mayExist: false, cancellationToken);
+            await ExecuteNewRunAsync(workflow, run, storedInput, mayExist: false, cancellationToken);
         }
         finally
         {
@@ -135,7 +136,7 @@ public class WorkflowRunner : IWorkflowRunner
         EnsureNotEmpty(runId);
         await EnsureStartableAsync(workflow, cancellationToken);
 
-        var requested = CreateRun(workflow, input, runId);
+        var (requested, storedInput) = CreateRun(workflow, input, runId);
         if (!_activeRuns.TryAdd(runId, 0))
         {
             // Another caller of this runner works on the run, or is about to create it. The run is
@@ -153,7 +154,7 @@ public class WorkflowRunner : IWorkflowRunner
             var stored = await _journal.GetRunAsync(runId, cancellationToken);
             if (stored is null)
             {
-                if (await ExecuteNewRunAsync(workflow, requested, input, mayExist: true, cancellationToken))
+                if (await ExecuteNewRunAsync(workflow, requested, storedInput, mayExist: true, cancellationToken))
                 {
                     return runId;
                 }
@@ -484,15 +485,20 @@ public class WorkflowRunner : IWorkflowRunner
         return Guid.CreateVersion7(_timeProvider.GetUtcNow());
     }
 
-    private WorkflowRun CreateRun<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, Guid runId)
+    // Gives the run together with its input as a resume reads it, so the first execution sees the same
+    // values as every later one. An input that cannot be read back is refused before anything is
+    // stored: its run could start, but never resume.
+    private (WorkflowRun Run, TInput StoredInput) CreateRun<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, Guid runId)
     {
         var now = _timeProvider.GetUtcNow();
+        var inputJson = JournalSerializer.Serialize(input);
+        var storedInput = JournalSerializer.Deserialize<TInput>(inputJson, $"the input of a new run of workflow '{workflow.Name}'");
 
-        return new WorkflowRun
+        var run = new WorkflowRun
         {
             RunId = runId,
             WorkflowName = workflow.Name,
-            InputJson = JournalSerializer.Serialize(input),
+            InputJson = inputJson,
             Status = RunStatus.Running,
             CreatedAt = now,
             UpdatedAt = now,
@@ -501,6 +507,8 @@ public class WorkflowRunner : IWorkflowRunner
             // of a run that starts inline.
             TraceParent = RunTelemetry.CurrentTraceParent()
         };
+
+        return (run, storedInput);
     }
 
     // For an id that the runner made itself: an existing run then means a clash of two new ids, and
@@ -599,7 +607,7 @@ public class WorkflowRunner : IWorkflowRunner
         var settled = settlement switch
         {
             OutcomeSettlement<TOutput>.TookEffect tookEffect =>
-                unknown with { Status = StepStatus.Completed, ResultJson = JournalSerializer.Serialize(tookEffect.Output), Error = null, CompletedAt = now },
+                unknown with { Status = StepStatus.Completed, ResultJson = SerializeSettledOutput(tookEffect.Output, run.RunId, stepName), Error = null, CompletedAt = now },
             OutcomeSettlement<TOutput>.DidNotTakeEffect didNotTakeEffect =>
                 unknown with
                 {
@@ -619,6 +627,16 @@ public class WorkflowRunner : IWorkflowRunner
         _logger.LogInformation("{SettledBy} settled step {StepName} of run {RunId} as {Settlement}; the run goes on with its next resume.", settlement.SettledBy, stepName, run.RunId, settlement.GetType().Name);
 
         return running;
+    }
+
+    // An output that cannot be read back is refused before anything is written, because it would stop
+    // every resume and the step could not be settled again.
+    private static string SerializeSettledOutput<TOutput>(TOutput output, Guid runId, string stepName)
+    {
+        var json = JournalSerializer.Serialize(output);
+        _ = JournalSerializer.Deserialize<TOutput>(json, $"the settled output of step '{stepName}' of run {runId}");
+
+        return json;
     }
 
     // Ends a run whose approval passed its deadline without a decision. The waiting step is marked
