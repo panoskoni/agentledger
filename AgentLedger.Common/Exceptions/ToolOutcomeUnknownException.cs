@@ -13,12 +13,21 @@ namespace AgentLedger.Common.Exceptions;
 /// - A workflow that catches it anyway cannot go on: every further step throws it again, and the
 ///   run ends with the unknown outcome even when the workflow returns or throws another exception.
 /// - A replay of the step throws it again.
+/// - The constructor is public, so a test can run a workflow on a context of its own. The runner
+///   acts only on an unknown outcome that the journal holds; one that a workflow creates fails the
+///   run like any other exception.
 /// </remarks>
 public sealed class ToolOutcomeUnknownException : Exception
 {
-    internal ToolOutcomeUnknownException(string stepName, RecordedError error, Exception? innerException = null)
-        : base($"The outcome of step '{stepName}' is unknown after {error.Type}: {error.Message}", innerException)
+    /// <param name="stepName">The name of the step as the journal records it.</param>
+    /// <param name="error">The error of the call as the journal records it.</param>
+    /// <param name="innerException">The exception of the call or of its check, on the first attempt.</param>
+    public ToolOutcomeUnknownException(string stepName, RecordedError error, Exception? innerException = null)
+        : base($"The outcome of step '{stepName}' is unknown after {error?.Type}: {error?.Message}", innerException)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
+        ArgumentNullException.ThrowIfNull(error);
+
         StepName = stepName;
         Error = error;
     }
