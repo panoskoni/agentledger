@@ -1,6 +1,12 @@
+using System.Collections.Concurrent;
 using System.Net;
 using AgentLedger.Samples.Portal.Tests.Fixtures;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Patterns;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentLedger.Samples.Portal.Tests.Handlers;
@@ -135,31 +141,87 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
     #region MapEndpoints
 
-    // Asks every API route the host maps, so a route added later without a sign-in fails here until
-    // somebody decides that it may be open.
+    // Asks every API route the host maps, with every method it takes, so a route added later without
+    // a sign-in fails here until somebody decides that it may be open.
     [Fact]
     public async Task MapEndpoints_GivenAVisitor_ShouldForwardOnlyTheSummary()
     {
         // Arrange
-        var visitor = _factory.CreateVisitor();
-        var paths = _factory.Services.GetRequiredService<EndpointDataSource>().Endpoints
+        var reached = new ReachedRoutes();
+        await using var factory = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => services.AddSingleton<IStartupFilter>(reached)));
+        var visitor = factory.CreateClient();
+        var routes = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints
             .OfType<RouteEndpoint>()
-            .Select(endpoint => $"/{endpoint.RoutePattern.RawText?.TrimStart('/')}")
-            .Where(pattern => pattern.StartsWith("/api/", StringComparison.Ordinal))
-            .Select(pattern => pattern.Split("/{")[0])
-            .Distinct()
+            .Where(endpoint => GetPath(endpoint).StartsWith("/api/", StringComparison.Ordinal))
             .ToList();
 
         // Act
-        foreach (var path in paths)
+        foreach (var route in routes)
         {
-            await visitor.SendAsync(HttpMethod.Get, path);
+            foreach (var method in GetMethods(route))
+            {
+                await visitor.SendAsync(new HttpMethod(method), GetPath(route));
+            }
         }
 
         // Assert
-        paths.ShouldContain("/api/refunds");
-        _factory.RefundAgent.Calls.ShouldHaveSingleItem().PathAndQuery.ShouldBe("/refunds/summary");
+        routes.ShouldContain(route => GetPath(route).StartsWith("/api/refunds/", StringComparison.Ordinal));
+        routes.Select(Describe).Except(reached.Routes).ShouldBeEmpty("The test did not reach these routes, so it cannot say whether they are open; GetPath needs a value that they accept.");
+        _factory.RefundAgent.Calls.ShouldHaveSingleItem().ShouldBe(new ForwardedCall("GET", "/refunds/summary", ClientAuthorization, HasCookie: false));
     }
 
     #endregion
+
+    // The address of the route with a value in place of each parameter. The value is a GUID, which
+    // fits a parameter for the id of a run and one without a constraint.
+    private static string GetPath(RouteEndpoint route)
+    {
+        var segments = route.RoutePattern.PathSegments.Select(segment => string.Concat(segment.Parts.Select(part => part switch
+        {
+            RoutePatternLiteralPart literal => literal.Content,
+            RoutePatternSeparatorPart separator => separator.Content,
+            _ => "0193a1b2-0000-7000-8000-000000000001"
+        })));
+
+        return $"/{string.Join('/', segments)}";
+    }
+
+    // A route that names no method takes all of them, so it is asked with each that HTTP defines for
+    // reading or changing something.
+    private static IReadOnlyList<string> GetMethods(RouteEndpoint route)
+    {
+        return route.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods is { Count: > 0 } methods
+            ? methods
+            : [HttpMethods.Get, HttpMethods.Head, HttpMethods.Post, HttpMethods.Put, HttpMethods.Patch, HttpMethods.Delete, HttpMethods.Options];
+    }
+
+    // Tells two routes apart by what they match; the host builds the endpoint objects more than once.
+    private static string Describe(RouteEndpoint route)
+    {
+        return $"{string.Join(',', GetMethods(route))} {route.RoutePattern.RawText}";
+    }
+
+    // Remembers to which routes the calls of a test went.
+    private sealed class ReachedRoutes : IStartupFilter
+    {
+        private readonly ConcurrentQueue<string> _routes = new();
+
+        public IReadOnlyCollection<string> Routes => [.. _routes];
+
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
+        {
+            return app =>
+            {
+                app.Use(async (context, nextMiddleware) =>
+                {
+                    await nextMiddleware(context);
+                    if (context.GetEndpoint() is RouteEndpoint route)
+                    {
+                        _routes.Enqueue(Describe(route));
+                    }
+                });
+                next(app);
+            };
+        }
+    }
 }
