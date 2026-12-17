@@ -56,6 +56,8 @@ dotnet add package AgentLedger.EntityFrameworkCore --version 0.1.0
 
 `AgentLedger.Hosting` brings `AgentLedger.Core` and `AgentLedger.Common`; a project that only implements tools or a store references `AgentLedger.Common` alone.
 
+`AgentLedger.EntityFrameworkCore` brings EF Core 10 with `Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.4, which accepts no newer EF Core. A host on EF Core 11 also references version 11.0.0 of that package itself; without it the restore fails with `NU1107`.
+
 ## Runs and resumes
 A workflow is a class whose side effects run in named steps:
 
