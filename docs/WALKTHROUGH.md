@@ -27,7 +27,7 @@ Select **Sign in**. The browser goes to the demo IdentityServer; sign in as **al
 
 Select the example **order-1001 · 40 EUR** and **Send request**. The details page follows the run step by step, and updates itself while the run is in progress: the model reads the request, the order is looked up, and the refund is paid at once, because it is below the approval threshold of 100 EUR.
 
-![The completed refund of order-1001 with its steps](images/portal-3-refund-completed.jpg)
+![The completed refund of order-1001 with its result](images/portal-3-refund-completed.jpg)
 
 Go back to **My refunds**, select **order-1003 · 450 EUR** and send it. This one stops at the step `approve-refund`: the run waits, with the question for the approver and a deadline of one day. Nothing runs meanwhile; the journal holds the run, and any host can continue it once somebody decides.
 
