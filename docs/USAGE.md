@@ -144,9 +144,9 @@ var runId = new Guid(hash, bigEndian: true);
 ```
 
 ## Types that survive JSON
-The input of a run, every step result and every tool output are stored as JSON with System.Text.Json and read back, so their types need public properties with a public setter, `init` or a constructor parameter. Records do this by themselves. What JSON would lose fails with `AGLC0202-01` before anything happens:
+The input of a run, every step result and every tool output are stored as JSON with System.Text.Json and read back, so their types need public properties with a public setter, `init` or a constructor parameter. Records do this by themselves. A loss that can be told in advance fails with `AGLC0202-01` before anything happens:
 
-- **An input and a settled output** are read back and compared. One that loses a value is refused before anything is stored, and the message names the place, such as `$.OrderId`. Typical causes are a value tuple, a public field, a property with a private setter, a collection without a setter, and a derived type behind a declared type without `[JsonDerivedType]`.
+- **An input and a settled output** are read back and compared. One that loses a value is refused before anything is stored, and the message names the place, such as `$.OrderId`. Typical causes are a value tuple, a public field, an internal property, a property with a private setter, a collection without a setter, a list or dictionary type with properties of its own, and a derived type behind a declared type without `[JsonDerivedType]`. Computed properties of such a derived type count too, because its type is gone after the read. What a type keeps to itself is not seen: a private field that no property shows, or the text of a `StringBuilder`.
 - **A step and a tool** whose result type has a public field do not run; the run stays running until the type is fixed. A value tuple is such a type: return a record, not `(string OrderId, decimal Amount)`.
 - **The other losses in a step result are not noticed,** because the value exists only after the work. A property with a private setter is empty on the first attempt as on every later one, so a test that reads the result shows it.
 - `[JsonInclude]` on a field or on a property with a private setter stores and reads it, and `[JsonIgnore]` says that the member does not matter. Computed properties need neither.
