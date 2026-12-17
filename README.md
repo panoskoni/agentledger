@@ -167,10 +167,11 @@ Done:
 - [#5](https://github.com/panoskoni/agentledger/issues/5) Tracing, the refund agent sample and release 0.1.0
 - [#17](https://github.com/panoskoni/agentledger/issues/17) A portal with sign-in over the refund workflows
 - [#19](https://github.com/panoskoni/agentledger/issues/19) Present the project to the people who evaluate it
+- [#20](https://github.com/panoskoni/agentledger/issues/20) Harden run creation, leases and the public API for release 0.2.0
 - [#24](https://github.com/panoskoni/agentledger/issues/24) A guide for coding agents
+- [#37](https://github.com/panoskoni/agentledger/issues/37) Move the libraries, the samples and the tests to .NET 11
 
 Next:
-- [#20](https://github.com/panoskoni/agentledger/issues/20) Harden run creation, leases and the public API for release 0.2.0
 - [#21](https://github.com/panoskoni/agentledger/issues/21) Complete the portal: settle unknown payments, test the BFF, generate the API types
 - Publishing to nuget.org (postponed, see [docs/DESIGN.md](docs/DESIGN.md#18-tracing-the-refund-agent-sample-and-release-010) section 18)
 
