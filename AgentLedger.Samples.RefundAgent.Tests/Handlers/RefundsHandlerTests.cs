@@ -7,6 +7,7 @@ using AgentLedger.Common.Models;
 using AgentLedger.Samples.RefundAgent.Constants;
 using AgentLedger.Samples.RefundAgent.Dtos.Refunds.Requests;
 using AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
+using AgentLedger.Samples.RefundAgent.Handlers;
 using AgentLedger.Samples.RefundAgent.Models;
 using AgentLedger.Samples.RefundAgent.Services;
 using AgentLedger.Samples.RefundAgent.Stores;
@@ -547,6 +548,164 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
 
     #endregion
 
+    #region ListSettlementsAsync
+
+    // The list is how an approver learns that a payment needs them: it must name the refund, the key
+    // that finds the charge at the provider, and since when nobody knows. A refund that is paid or
+    // waits needs no settlement.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenAnApprover_ShouldListOnlyTheUnknownPayments()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        await _factory.ResumeAsync(await CreateRefundAsync(alice, SmallRefundText));
+        await _factory.ResumeAsync(await CreateRefundAsync(alice, LargeRefundText));
+        var createdAt = _factory.TimeProvider.GetUtcNow();
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        var item = list.Items.ShouldHaveSingleItem();
+        item.ShouldBe(new SettlementItemResponse(
+            runId,
+            SmallRefundText,
+            TestTokens.Alice.Name,
+            createdAt,
+            ApprovedRequest: null,
+            IdempotencyKey: $"{runId}:pay-refund",
+            item.UnknownSince));
+        item.UnknownSince.ShouldBeGreaterThan(createdAt);
+        _factory.Payments.Charges.Count(charge => charge.IdempotencyKey == item.IdempotencyKey).ShouldBe(1);
+    }
+
+    // The request is free text; what an approver approved holds the amount that was paid.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenARefundThatWasApproved_ShouldShowWhatWasApproved()
+    {
+        // Arrange
+        var runId = await CreateRefundAsync(_factory.CreateClient(TestTokens.Alice), LargeRefundText);
+        await _factory.ResumeAsync(runId);
+        var bob = _factory.CreateClient(TestTokens.Bob);
+        (await bob.PostAsJsonAsync($"/refunds/{runId}/approval", new DecideRefundRequest(Approved: true), TestToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        _factory.Payments.Unavailable = true;
+        await _factory.ResumeWhileTheClockRunsAsync(runId);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        list.Items.ShouldHaveSingleItem().ApprovedRequest.ShouldNotBeNull().ShouldStartWith("Refund 450 EUR of order order-1003");
+    }
+
+    // An approver may not settle their own refund, so listing it would only lead to a refusal.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenARefundOfTheApprover_ShouldLeaveItOut()
+    {
+        // Arrange
+        var bob = _factory.CreateClient(TestTokens.Bob);
+        await CreateRefundWithAnUnknownPaymentAsync(bob);
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        list.Items.ShouldHaveSingleItem().RunId.ShouldBe(runId);
+    }
+
+    // An unknown payment has no deadline, so newer refunds must never push it out of the list; the
+    // approvals and the summary read only the newest 200 requests.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenAnUnknownPaymentBehindManyNewerRefunds_ShouldStillListIt()
+    {
+        // Arrange
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        for (var i = 0; i < RefundsHandler.SettlementPageSize; i++)
+        {
+            await CreateRefundAsync(alice, SmallRefundText);
+        }
+
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        list.Items.ShouldHaveSingleItem().RunId.ShouldBe(runId);
+    }
+
+    // The limit ends the read of the requests, so it must give the newest unknown payments.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenALimit_ShouldReturnTheNewestUpToIt()
+    {
+        // Arrange
+        await CreateRefundWithAnUnknownPaymentAsync();
+        var newest = await CreateRefundWithAnUnknownPaymentAsync();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements?limit=1");
+
+        // Assert
+        list.Items.ShouldHaveSingleItem().RunId.ShouldBe(newest);
+    }
+
+    // A settled payment needs nobody any more; left in the list, it would be settled a second time.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenAPaymentThatWasSettled_ShouldLeaveItOut()
+    {
+        // Arrange
+        var runId = await CreateRefundWithAnUnknownPaymentAsync();
+        var charge = _factory.Payments.Charges.ShouldHaveSingleItem();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+        (await bob.PostAsJsonAsync($"/refunds/{runId}/settlement", new SettlePaymentRequest(TookEffect: true, charge.ChargeId), TestToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        // Act
+        var list = await GetAsync<SettlementListResponse>(bob, "/refunds/settlements");
+
+        // Assert
+        list.Items.ShouldBeEmpty();
+    }
+
+    // The list shows the refunds of everybody, so neither a customer nor a machine may read it.
+    [Fact]
+    public async Task ListSettlementsAsync_GivenACallerWhoIsNotAnApprover_ShouldReturnForbidden()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        var machine = _factory.CreateClient(TestTokens.Machine);
+
+        // Act
+        var toAlice = await alice.GetAsync("/refunds/settlements", TestToken);
+        var toMachine = await machine.GetAsync("/refunds/settlements", TestToken);
+
+        // Assert
+        toAlice.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        toMachine.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+
+    // A limit out of range is a mistake of the caller, not an empty list.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(RefundsHandler.MaxLimit + 1)]
+    public async Task ListSettlementsAsync_GivenALimitOutOfRange_ShouldReturnBadRequest(int limit)
+    {
+        // Arrange
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.GetAsync($"/refunds/settlements?limit={limit}", TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    #endregion
+
     #region DecideRefundAsync
 
     // A customer must not approve their own refund.
@@ -1020,10 +1179,10 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
     }
 
     // The payment API charges and then fails, and fails the checks as well, so the payment of a
-    // refund of Alice stays unknown; the API answers again afterwards.
-    private async Task<Guid> CreateRefundWithAnUnknownPaymentAsync()
+    // refund stays unknown, a refund of Alice by default; the API answers again afterwards.
+    private async Task<Guid> CreateRefundWithAnUnknownPaymentAsync(HttpClient? client = null)
     {
-        var runId = await CreateRefundAsync(_factory.CreateClient(TestTokens.Alice), SmallRefundText);
+        var runId = await CreateRefundAsync(client ?? _factory.CreateClient(TestTokens.Alice), SmallRefundText);
         _factory.Payments.Unavailable = true;
         (await _factory.ResumeWhileTheClockRunsAsync(runId)).Status.ShouldBe(RunStatus.OutcomeUnknown);
         _factory.Payments.Unavailable = false;

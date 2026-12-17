@@ -52,6 +52,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/refunds/settlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ListSettlementsAsync"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/refunds/summary": {
         parameters: {
             query?: never;
@@ -388,6 +404,36 @@ export interface components {
             chargeId?: null | string;
             reason?: null | string;
         };
+        /** @description A refund whose payment has an unknown outcome and waits for an approver to settle it. */
+        SettlementItemResponse: {
+            /**
+             * Format: uuid
+             * @description The id of the run.
+             */
+            runId: string;
+            /** @description The refund request as it was written. */
+            text: string;
+            /** @description The name of the caller who asked for the refund. */
+            requestedBy: string;
+            /**
+             * Format: date-time
+             * @description The time the request was accepted.
+             */
+            createdAt: string;
+            /** @description What an approver approved before the payment; nothing for a refund below the approval threshold. */
+            approvedRequest: null | string;
+            /** @description The key the payment was sent with, which finds its charge at the payment API. */
+            idempotencyKey: string;
+            /**
+             * Format: date-time
+             * @description The time the agent gave up on the outcome.
+             */
+            unknownSince: string;
+        };
+        /** @description The refunds whose payment an approver has to settle, newest first. */
+        SettlementListResponse: {
+            items: components["schemas"]["SettlementItemResponse"][];
+        };
         /**
          * @description The state of a step in the journal.
          * @enum {unknown}
@@ -418,6 +464,8 @@ export type RefundStepResponse = components['schemas']['RefundStepResponse'];
 export type RefundSummaryResponse = components['schemas']['RefundSummaryResponse'];
 export type RunStatus = components['schemas']['RunStatus'];
 export type SettlePaymentRequest = components['schemas']['SettlePaymentRequest'];
+export type SettlementItemResponse = components['schemas']['SettlementItemResponse'];
+export type SettlementListResponse = components['schemas']['SettlementListResponse'];
 export type StepStatus = components['schemas']['StepStatus'];
 export type $defs = Record<string, never>;
 export interface operations {
@@ -523,6 +571,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalListResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    ListSettlementsAsync: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettlementListResponse"];
                 };
             };
             /** @description Bad Request */

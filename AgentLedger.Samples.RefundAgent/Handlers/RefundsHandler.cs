@@ -31,11 +31,15 @@ internal class RefundsHandler : BaseHandler
 {
     public const int DefaultListLimit = 20;
     public const int DefaultApprovalLimit = 50;
+    public const int DefaultSettlementLimit = 50;
     public const int MaxLimit = 50;
 
     // The approvals read only the newest requests, the same window as the summary, so their cost
     // stays the same however many refunds the host has seen.
     public const int RecentSampleSize = RefundSummaryCounter.SampleSize;
+
+    // How many requests the settlements read at once, until the limit is filled or none is left.
+    public const int SettlementPageSize = 200;
 
     #region EndpointMapping
 
@@ -57,6 +61,13 @@ internal class RefundsHandler : BaseHandler
             .WithName(nameof(ListApprovalsAsync))
             .RequireAuthorization(PolicyNames.Approver)
             .Produces<ApprovalListResponse>(StatusCodes.Status200OK)
+            .ProducesValidationProblem(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status403Forbidden);
+
+        group.MapGet("settlements", ListSettlementsAsync)
+            .WithName(nameof(ListSettlementsAsync))
+            .RequireAuthorization(PolicyNames.Approver)
+            .Produces<SettlementListResponse>(StatusCodes.Status200OK)
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status403Forbidden);
 
@@ -226,6 +237,59 @@ internal class RefundsHandler : BaseHandler
         }
 
         return Results.Ok(new ApprovalListResponse(items));
+    }
+
+    /// <summary>
+    /// Lists the refunds of other owners whose payment has an unknown outcome, newest first.
+    /// </summary>
+    /// <remarks>
+    /// - The requests of every age are read until the limit is filled, because an unknown payment has
+    ///   no deadline: behind a window like that of the approvals it would never be settled. One call
+    ///   can therefore read every run of the host.
+    /// - The refunds of the caller are left out, because an approver may not settle their own.
+    /// - A run without a refund request is not listed, and cannot be settled here either.
+    /// </remarks>
+    /// <response code="200">The refunds with an unknown payment.</response>
+    /// <response code="400">The limit is not between 1 and 50.</response>
+    /// <response code="403">The caller is not an approver.</response>
+    private static async Task<IResult> ListSettlementsAsync(
+        ClaimsPrincipal user,
+        [FromServices] IRefundRequestStore requests,
+        [FromServices] IWorkflowRunner runner,
+        [FromServices] IJournalStore journal,
+        [FromQuery] int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (ValidateLimit(limit) is { } problem)
+        {
+            return problem;
+        }
+
+        var caller = GetCaller(user);
+        var maxCount = limit ?? DefaultSettlementLimit;
+
+        List<SettlementItemResponse> items = [];
+        var page = await requests.ListRecentAsync(SettlementPageSize, cancellationToken);
+        while (page.Count > 0 && items.Count < maxCount)
+        {
+            foreach (var request in page.Where(request => request.OwnerId != caller.Id))
+            {
+                if (await FindUnknownPaymentAsync(request, runner, journal, cancellationToken) is not { } item)
+                {
+                    continue;
+                }
+
+                items.Add(item);
+                if (items.Count == maxCount)
+                {
+                    break;
+                }
+            }
+
+            page = page.Count < SettlementPageSize ? [] : await requests.ListOlderAsync(page[^1], SettlementPageSize, cancellationToken);
+        }
+
+        return Results.Ok(new SettlementListResponse(items));
     }
 
     /// <summary>
@@ -416,7 +480,7 @@ internal class RefundsHandler : BaseHandler
                 return Results.Problem(detail: "The payment API did not answer.", statusCode: StatusCodes.Status502BadGateway);
             }
 
-            if (receipt is null || receipt.IdempotencyKey != $"{runId}:{PayRefundTool.ToolName}")
+            if (receipt is null || receipt.IdempotencyKey != PayRefundTool.GetIdempotencyKey(runId))
             {
                 return Results.ValidationProblem(new Dictionary<string, string[]> { [nameof(request.ChargeId)] = ["The payment API knows no charge with this id for this refund."] });
             }
@@ -446,6 +510,30 @@ internal class RefundsHandler : BaseHandler
     private static Caller GetCaller(ClaimsPrincipal user)
     {
         return Caller.FromUser(user) ?? throw new InvalidOperationException("The access token names neither a user nor a client.");
+    }
+
+    // The payment of the request when its outcome is unknown, otherwise null.
+    private static async Task<SettlementItemResponse?> FindUnknownPaymentAsync(RefundRequestRecord request, IWorkflowRunner runner, IJournalStore journal, CancellationToken cancellationToken)
+    {
+        if (await runner.GetRunAsync(request.RunId, cancellationToken) is not { Status: RunStatus.OutcomeUnknown } run)
+        {
+            return null;
+        }
+
+        var steps = await journal.GetStepsAsync(request.RunId, cancellationToken);
+        if (steps.LastOrDefault(step => step is { Status: StepStatus.OutcomeUnknown, Name: PayRefundTool.ToolName }) is not { } payment)
+        {
+            return null;
+        }
+
+        return new SettlementItemResponse(
+            request.RunId,
+            request.Text,
+            request.OwnerName,
+            request.CreatedAt,
+            steps.LastOrDefault(step => step.Name == RefundWorkflow.ApprovalStepName)?.Request,
+            PayRefundTool.GetIdempotencyKey(request.RunId),
+            payment.CompletedAt ?? run.UpdatedAt);
     }
 
     // Fails closed: a run without a refund request has no known owner, so nobody can tell whether

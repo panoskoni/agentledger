@@ -146,6 +146,49 @@
         }
       }
     },
+    "/refunds/settlements": {
+      "get": {
+        "tags": [
+          "RefundsHandler"
+        ],
+        "operationId": "ListSettlementsAsync",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettlementListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
     "/refunds/summary": {
       "get": {
         "tags": [
@@ -943,6 +986,70 @@
           }
         },
         "description": "What an approver found at the payment provider about a payment whose outcome stayed unknown: the\ncharge it made, or the reason it made none. The approver is the caller."
+      },
+      "SettlementItemResponse": {
+        "required": [
+          "runId",
+          "text",
+          "requestedBy",
+          "createdAt",
+          "approvedRequest",
+          "idempotencyKey",
+          "unknownSince"
+        ],
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "The id of the run.",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string",
+            "description": "The refund request as it was written."
+          },
+          "requestedBy": {
+            "type": "string",
+            "description": "The name of the caller who asked for the refund."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "The time the request was accepted.",
+            "format": "date-time"
+          },
+          "approvedRequest": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "What an approver approved before the payment; nothing for a refund below the approval threshold."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "The key the payment was sent with, which finds its charge at the payment API."
+          },
+          "unknownSince": {
+            "type": "string",
+            "description": "The time the agent gave up on the outcome.",
+            "format": "date-time"
+          }
+        },
+        "description": "A refund whose payment has an unknown outcome and waits for an approver to settle it."
+      },
+      "SettlementListResponse": {
+        "required": [
+          "items"
+        ],
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettlementItemResponse"
+            }
+          }
+        },
+        "description": "The refunds whose payment an approver has to settle, newest first."
       },
       "StepStatus": {
         "enum": [
