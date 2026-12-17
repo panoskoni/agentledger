@@ -140,6 +140,7 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         (await _factory.Services.GetRequiredService<IWorkflowRunner>().GetRunAsync(record.RunId, TestToken)).ShouldBeNull();
         (await GetAsync<RefundListResponse>(alice, "/refunds")).Items.ShouldBeEmpty();
         (await GetAsync<ApprovalListResponse>(bob, "/refunds/approvals")).Items.ShouldBeEmpty();
+        (await GetAsync<SettlementListResponse>(bob, "/refunds/settlements")).Items.ShouldBeEmpty();
         (await alice.GetAsync($"/refunds/{record.RunId}", TestToken)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
     }
 
@@ -1094,6 +1095,26 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         whileSilent.StatusCode.ShouldBe(HttpStatusCode.BadGateway);
         afterwards.StatusCode.ShouldBe(HttpStatusCode.OK);
         (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.Completed);
+    }
+
+    // The owner of a refund is stored before its run, so a request can be left without one. There is no
+    // payment to settle then, and the host must say so instead of failing.
+    [Fact]
+    public async Task SettlePaymentAsync_GivenARefundWhoseRunWasNeverStored_ShouldReturnNotFound()
+    {
+        // Arrange
+        _factory.Journal.BeforeNextCreation(() => throw new TimeoutException("The database did not answer."));
+        await _factory.CreateClient(TestTokens.Alice).PostAsJsonAsync("/refunds", new CreateRefundRequest(SmallRefundText), TestToken);
+        var record = (await _factory.Services.GetRequiredService<IRefundRequestStore>().ListRecentAsync(limit: 10, TestToken)).ShouldHaveSingleItem();
+        var bob = _factory.CreateClient(TestTokens.Bob);
+
+        // Act
+        var response = await bob.PostAsJsonAsync($"/refunds/{record.RunId}/settlement", new SettlePaymentRequest(TookEffect: false, Reason: "The provider lists no charge."), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestToken);
+        problem.GetProperty("errorCode").GetString().ShouldBe(ErrorCodes.RunNotFound);
     }
 
     // The reason is all that later explains why a refund was not paid, so the host must not make one up.
