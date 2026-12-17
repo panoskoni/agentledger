@@ -9,6 +9,7 @@ public class InMemoryRefundRequestStoreTests
     private static readonly Guid s_firstRunId = new("0193a5f0-0000-7000-8000-000000000001");
     private static readonly Guid s_secondRunId = new("0193a5f0-0000-7000-8000-000000000002");
     private static readonly Guid s_thirdRunId = new("0193a5f0-0000-7000-8000-000000000003");
+    private static readonly Guid s_lateRunId = new("0193a5f0-0000-7000-8000-000000000004");
 
     private readonly InMemoryRefundRequestStore _sut = new();
 
@@ -68,6 +69,32 @@ public class InMemoryRefundRequestStoreTests
 
         // Assert
         recent.Select(request => request.RunId).ShouldBe([s_secondRunId, s_firstRunId]);
+    }
+
+    #endregion
+
+    #region ListOlderAsync
+
+    // A list that pages through the requests must see each of them once, also those of one instant and
+    // although a new one arrives in between.
+    [Fact]
+    public async Task ListOlderAsync_GivenARequestThatArrivesBetweenThePages_ShouldReturnTheNextPageWithoutGapOrRepeat()
+    {
+        // Arrange
+        await _sut.AddAsync(Request(s_firstRunId, "1", s_createdAt), TestToken);
+        await _sut.AddAsync(Request(s_secondRunId, "2", s_createdAt), TestToken);
+        await _sut.AddAsync(Request(s_thirdRunId, "1", s_createdAt.AddMinutes(1)), TestToken);
+        var firstPage = await _sut.ListRecentAsync(limit: 2, TestToken);
+        await _sut.AddAsync(Request(s_lateRunId, "1", s_createdAt.AddMinutes(2)), TestToken);
+
+        // Act
+        var secondPage = await _sut.ListOlderAsync(firstPage[^1], limit: 2, TestToken);
+        var thirdPage = await _sut.ListOlderAsync(secondPage[^1], limit: 2, TestToken);
+
+        // Assert
+        firstPage.Select(request => request.RunId).ShouldBe([s_thirdRunId, s_secondRunId]);
+        secondPage.Select(request => request.RunId).ShouldBe([s_firstRunId]);
+        thirdPage.ShouldBeEmpty();
     }
 
     #endregion
