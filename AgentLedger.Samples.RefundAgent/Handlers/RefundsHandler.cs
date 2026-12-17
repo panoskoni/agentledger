@@ -127,11 +127,15 @@ internal class RefundsHandler : BaseHandler
         }
 
         var caller = GetCaller(user);
-        var runId = await runner.EnqueueAsync(workflow, new RefundRequest(request.Text), cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        var runId = Guid.CreateVersion7(now);
 
-        // After the run, because the runner gives the id. If this write fails, the run still executes
-        // but no list shows it, and the caller gets the error.
-        await requests.AddAsync(new RefundRequestRecord(runId, caller.Id, caller.Name, request.Text, timeProvider.GetUtcNow()), cancellationToken);
+        // Before the run, so a refund that can be paid always has an owner, who sees it and may not
+        // approve it. When the second write fails, the record stays without a run: nothing is paid,
+        // and the lists skip it. It is not removed then, because a journal that did not answer may
+        // have stored the run all the same.
+        await requests.AddAsync(new RefundRequestRecord(runId, caller.Id, caller.Name, request.Text, now), cancellationToken);
+        await runner.EnqueueAsync(workflow, new RefundRequest(request.Text), runId, cancellationToken);
 
         return Results.Accepted($"{RouteNames.Refunds}/{runId}", new RefundAcceptedResponse(runId));
     }

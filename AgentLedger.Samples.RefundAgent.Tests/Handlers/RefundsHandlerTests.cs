@@ -8,6 +8,7 @@ using AgentLedger.Samples.RefundAgent.Dtos.Refunds.Requests;
 using AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
 using AgentLedger.Samples.RefundAgent.Models;
 using AgentLedger.Samples.RefundAgent.Services;
+using AgentLedger.Samples.RefundAgent.Stores;
 using AgentLedger.Samples.RefundAgent.Tests.Fixtures;
 using AgentLedger.Samples.RefundAgent.Tools;
 using AgentLedger.Samples.RefundAgent.Workflows;
@@ -89,6 +90,67 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         // Assert
         response.StatusCode.ShouldBe(expected);
         (await GetAsync<RefundListResponse>(client, "/refunds")).Items.Count.ShouldBe(expected == HttpStatusCode.Accepted ? 1 : 0);
+    }
+
+    // The run must never exist without its owner: a refund that executes before somebody owns it is
+    // paid, and no list shows it and nobody may decide it.
+    [Fact]
+    public async Task CreateRefundAsync_ShouldStoreTheOwnerBeforeTheRun()
+    {
+        // Arrange
+        var client = _factory.CreateClient(TestTokens.Alice);
+        var requests = _factory.Services.GetRequiredService<IRefundRequestStore>();
+        Task<IReadOnlyList<RefundRequestRecord>>? beforeTheRun = null;
+        _factory.Journal.BeforeNextCreation(() => beforeTheRun = requests.ListRecentAsync(limit: 10, TestToken));
+
+        // Act
+        var runId = await CreateRefundAsync(client, SmallRefundText);
+
+        // Assert
+        var record = (await beforeTheRun.ShouldNotBeNull()).ShouldHaveSingleItem();
+        record.RunId.ShouldBe(runId);
+        record.OwnerId.ShouldBe(TestTokens.Alice.Id);
+    }
+
+    // A journal that fails leaves a record without a run. The caller gets an error, so nothing may be
+    // paid for it, and no list may show a refund that does not exist.
+    [Fact]
+    public async Task CreateRefundAsync_WhenTheRunCannotBeStored_ShouldShowNoRefund()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        var bob = _factory.CreateClient(TestTokens.Bob);
+        _factory.Journal.BeforeNextCreation(() => throw new TimeoutException("The database did not answer."));
+
+        // Act
+        var response = await alice.PostAsJsonAsync("/refunds", new CreateRefundRequest(LargeRefundText), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        var record = (await _factory.Services.GetRequiredService<IRefundRequestStore>().ListRecentAsync(limit: 10, TestToken)).ShouldHaveSingleItem();
+        (await _factory.Services.GetRequiredService<IWorkflowRunner>().GetRunAsync(record.RunId, TestToken)).ShouldBeNull();
+        (await GetAsync<RefundListResponse>(alice, "/refunds")).Items.ShouldBeEmpty();
+        (await GetAsync<ApprovalListResponse>(bob, "/refunds/approvals")).Items.ShouldBeEmpty();
+        (await alice.GetAsync($"/refunds/{record.RunId}", TestToken)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+    }
+
+    // The journal can store the run and lose the answer. The caller gets an error and the refund is
+    // paid all the same, so its owner must be able to see it.
+    [Fact]
+    public async Task CreateRefundAsync_WhenTheAnswerOfTheJournalIsLost_ShouldShowTheRefundToItsOwner()
+    {
+        // Arrange
+        var alice = _factory.CreateClient(TestTokens.Alice);
+        _factory.Journal.AfterNextCreation(() => throw new TimeoutException("The database did not answer."));
+
+        // Act
+        var response = await alice.PostAsJsonAsync("/refunds", new CreateRefundRequest(SmallRefundText), TestToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        var refund = (await GetAsync<RefundListResponse>(alice, "/refunds")).Items.ShouldHaveSingleItem();
+        refund.Text.ShouldBe(SmallRefundText);
+        (await _factory.ResumeAsync(refund.RunId)).Status.ShouldBe(RunStatus.Completed);
     }
 
     #endregion

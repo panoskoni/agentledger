@@ -6,12 +6,14 @@ namespace AgentLedger.Samples.RefundAgent.Stores;
 /// Keeps who asked for which refund, so a caller sees only their own refunds.
 /// </summary>
 /// <remarks>
-/// The library knows runs, not people, so the owner of a run is kept by the sample.
+/// - The library knows runs, not people, so the owner of a run is kept by the sample.
+/// - A request can have no run, when the run could not be enqueued after it was stored; whoever
+///   lists requests skips those.
 /// </remarks>
 internal interface IRefundRequestStore
 {
     /// <summary>
-    /// Stores the request of a run that was just enqueued.
+    /// Stores the request of a run, before the run is enqueued under the same id.
     /// </summary>
     Task AddAsync(RefundRequestRecord request, CancellationToken cancellationToken = default);
 
