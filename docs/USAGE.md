@@ -104,7 +104,10 @@ public class OrderConfirmationHandler(IWorkflowRunner runner, OrderConfirmationW
 - `StartAsync` runs the workflow inline and returns the id once the run completes, fails or its host stops. It refuses a workflow that is not registered, because its run could never be resumed.
 - A step that throws fails with `StepFailedException`, on the first attempt and on every replay. A workflow may catch it and go on; one that does not fails with the error of the step.
 - A store that fails to write and a host that stops leave the run running, so it can be resumed; only the code of the workflow fails a run.
-- A run is executed by one caller at a time. The caller holds a lease on the run and renews it while it executes; another caller or host is refused until the lease ends, and a host that lost its lease can no longer write to the journal of the run.
+- A run is executed by one caller at a time. The caller holds a lease on the run and renews it while it executes; another caller or host is refused until the lease ends. A host that cannot renew its lease, for example because the database does not answer, stops the work when the lease ends: `StartAsync` or `ResumeAsync` throws `AgentLedgerException` with `AGLS0301-01`, and the run stays running for the next host.
+- A workflow stops by its token, so pass it on. A plain step that ignores its token runs to its end even after the lease ended, while another host may start the step again; a tool call and a model call are let go.
+- A workflow cannot swallow a stop. When the host stops, the lease ends, the store fails or the journal does not match the code, the run stays running even when the workflow catches the exception and returns a value. A `catch` around a step should name `StepFailedException`, the only exception that says something about the step.
+- A workflow that returns while its host is stopping is completed by the next resume, which replays its steps and runs none of them again.
 - The in-memory store keeps runs only while the process lives; the PostgreSQL store keeps them in a database that several hosts can share.
 
 ## The PostgreSQL store and the resumer
@@ -123,6 +126,9 @@ await app.Services.MigrateAgentLedgerDatabaseAsync();
 - The tables live in the `agentledger` schema. `MigrateAgentLedgerDatabaseAsync` applies the migrations of the package; a deployment that migrates on its own can run `dotnet ef migrations script` against the `AgentLedger.EntityFrameworkCore` project instead.
 - `EnqueueAsync` stores a run and returns its id at once; a resumer on any host executes it. `StartAsync` still executes the run inline.
 - The resumer looks for work every 10 seconds and executes at most 4 runs at once by default; `ResumerOptions` changes both. A host that crashed keeps its lease for at most 30 seconds; the next look of another host's resumer with a free slot then takes its runs over, so within about 40 seconds by default.
+- The store judges the leases by a clock of its own: the clock of the database, so the clocks of the hosts do not have to agree for them. The deadline of an approval is judged by the clock of the host, so keep the hosts in sync for it.
+- `new InMemoryJournalStore()` judges its leases by the system clock. A test that moves a fake clock to let a lease expire passes the same clock to the store, `new InMemoryJournalStore(timeProvider)`; `AddAgentLedger()` does that with the registered `TimeProvider`.
+- A store of your own implements `IJournalStore`: it sets and judges every lease by one clock that all hosts share, refuses to renew a lease that expired, and answers the creation of a run that exists with `RunCreation.AlreadyExists`. The comments on the interface hold the full contract.
 
 ## Approvals
 A workflow waits for a person with `WaitForApprovalAsync`. The run stops with `RunStatus.Waiting` and holds no thread while it waits:
