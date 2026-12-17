@@ -7,7 +7,6 @@ using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Tools;
 using AgentLedger.CommonTests.Workflows;
 using AgentLedger.Core.Diagnostics;
-using AgentLedger.Core.Helpers;
 using AgentLedger.Core.Options;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
@@ -478,13 +477,34 @@ public sealed class RunTelemetryTests : IDisposable
         var lease = (await _journal.TryClaimRunAsync(workflow.LastRunId, RequestOf("this-host"), TestToken)).ShouldNotBeNull();
 
         // Act
-        await _sut.ResumeClaimedAsync(lease, HostMoment.Now(_timeProvider), TestToken);
+        await _sut.ResumeClaimedAsync(lease, TestToken);
 
         // Assert
         var runSpan = _spans.SpansOfRun(workflow.LastRunId).Single(span => span.ParentSpanId == default);
         runSpan.TraceId.ShouldNotBe(firstTrace);
         runSpan.Links.ShouldHaveSingleItem().Context.TraceId.ShouldBe(firstTrace);
         resumes.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags["agentledger.resume.trigger"].ShouldBe("resumer");
+    }
+
+    // A claim that was over before it was used is a lost lease like any other, so operators see it,
+    // but no run was executed, so there is no execution to trace.
+    [Fact]
+    public async Task ResumeClaimedAsync_GivenAnExpiredLease_ShouldCountALostLeaseWithoutASpan()
+    {
+        // Arrange
+        using var leasesLost = new MetricCollector<long>(_metrics.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.lease.lost");
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var runId = await _sut.EnqueueAsync(workflow, 2, TestToken);
+        var lease = (await _sut.ClaimRunsAsync(maxCount: 1, TestToken)).ShouldHaveSingleItem();
+        _storeClock.Advance(s_leaseDuration);
+
+        // Act
+        await Should.ThrowAsync<AgentLedgerException>(() => _sut.ResumeClaimedAsync(lease, TestToken));
+
+        // Assert
+        leasesLost.GetMeasurementSnapshot().ShouldHaveSingleItem().Value.ShouldBe(1);
+        _spans.SpansOfRun(runId).ShouldBeEmpty();
     }
 
     #endregion

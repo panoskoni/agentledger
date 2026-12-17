@@ -14,8 +14,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Hosting checks workflow classes at registration with the same rules the runner uses. -->
-    <InternalsVisibleTo Include="AgentLedger.Hosting" />
     <InternalsVisibleTo Include="AgentLedger.Core.Tests" />
   </ItemGroup>
 

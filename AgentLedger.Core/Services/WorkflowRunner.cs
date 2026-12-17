@@ -35,8 +35,11 @@ public class WorkflowRunner : IWorkflowRunner
     private readonly RunTelemetry _telemetry;
 
     // The runs this runner executes right now. The lease keeps other hosts away; this keeps two
-    // callers in this process apart before either of them holds the lease.
-    private readonly ConcurrentDictionary<Guid, byte> _activeRuns = new();
+    // callers in this process apart before either of them holds the lease. The value is the fencing
+    // token of a claimed lease that was passed in, and 0 for a run the runner claims itself.
+    private readonly ConcurrentDictionary<Guid, long> _activeRuns = new();
+
+    private readonly string _owner;
 
     /// <param name="journal">The store of the runs.</param>
     /// <param name="catalog">Finds the workflow of a stored run.</param>
@@ -68,18 +71,11 @@ public class WorkflowRunner : IWorkflowRunner
                 $"The heartbeat interval must be positive and at most half the lease duration of {_options.LeaseDuration}, but it is {_options.HeartbeatInterval}.");
         }
 
-        Owner = _options.Owner ?? $"{Environment.MachineName}/{Guid.CreateVersion7(timeProvider.GetUtcNow()):N}";
+        _owner = _options.Owner ?? $"{Environment.MachineName}/{Guid.CreateVersion7(timeProvider.GetUtcNow()):N}";
     }
 
-    /// <summary>
-    /// The name this runner claims runs under.
-    /// </summary>
-    internal string Owner { get; }
-
-    /// <summary>
-    /// The lease this runner asks the store for.
-    /// </summary>
-    internal LeaseRequest LeaseRequest => new() { Owner = Owner, Duration = _options.LeaseDuration };
+    // The lease this runner asks the store for.
+    private LeaseRequest LeaseRequest => new() { Owner = _owner, Duration = _options.LeaseDuration };
 
     public async Task<Guid> EnqueueAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
     {
@@ -236,29 +232,96 @@ public class WorkflowRunner : IWorkflowRunner
     }
 
     /// <summary>
-    /// Resumes a run that a resumer claimed already.
+    /// Claims runs that need a host under leases of this runner: runs whose host crashed, enqueued,
+    /// decided and settled runs, and waiting runs whose deadline passed. For a resumer, such as the
+    /// one of AgentLedger.Hosting.
     /// </summary>
-    /// <param name="lease">The lease of the claim.</param>
-    /// <param name="askedAt">The moment before the claim, from which the lease counts; a claim that took longer than the lease executes nothing.</param>
-    /// <param name="cancellationToken">Stops the execution.</param>
-    internal async Task<WorkflowRun?> ResumeClaimedAsync(RunLease lease, HostMoment askedAt, CancellationToken cancellationToken)
+    /// <remarks>
+    /// Pass every lease to <see cref="ResumeClaimedAsync"/> at once, also when the host is stopping:
+    /// it gives the claim back then. A lease that is dropped blocks its run until it expires.
+    /// </remarks>
+    /// <param name="maxCount">The most runs to claim; at least 1.</param>
+    /// <param name="cancellationToken">Stops the claim. A claim that is cancelled after the store made it leaves its leases to expire.</param>
+    /// <returns>A lease per claimed run; none when no run needs a host.</returns>
+    public Task<IReadOnlyList<RunLease>> ClaimRunsAsync(int maxCount, CancellationToken cancellationToken = default)
     {
-        if (!_activeRuns.TryAdd(lease.RunId, 0))
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);
+
+        return _journal.ClaimRunsAsync(LeaseRequest, _timeProvider.GetUtcNow(), maxCount, cancellationToken);
+    }
+
+    /// <summary>
+    /// Executes a run that <see cref="ClaimRunsAsync"/> claimed, and releases its lease at the end.
+    /// </summary>
+    /// <remarks>
+    /// - The lease is renewed first, so a lease that expired meanwhile, or that another host took over,
+    ///   executes nothing. The store decides that by its own clock, so it does not matter how long ago
+    ///   the claim was made.
+    /// - A run that this runner executes already is left alone.
+    /// </remarks>
+    /// <param name="lease">The lease of the claim.</param>
+    /// <param name="cancellationToken">Stops the execution; the run stays running and its lease is released.</param>
+    /// <returns>The run as it is after the execution, or <c>null</c> when this runner executes it already.</returns>
+    /// <exception cref="AgentLedgerException"><c>AGLS0301-01</c> when the lease expired or another host claimed the run since.</exception>
+    public async Task<WorkflowRun?> ResumeClaimedAsync(RunLease lease, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+
+        if (!_activeRuns.TryAdd(lease.RunId, lease.FencingToken))
         {
             // A caller of this runner is executing the run already, although its lease expired;
-            // the claim is given back, so the run is not blocked until this lease expires too.
+            // the claim is given back, so the run is not blocked until this lease expires too. The
+            // same lease passed in twice is the one the run executes under, so it is kept.
+            if (_activeRuns.TryGetValue(lease.RunId, out var activeToken) && activeToken == lease.FencingToken)
+            {
+                return null;
+            }
+
             await ReleaseLeaseAsync(lease);
             return null;
         }
 
         try
         {
-            return await ResumeUnderLeaseAsync(lease, askedAt, RunTelemetry.TriggerResumer, cancellationToken);
+            var askedAt = HostMoment.Now(_timeProvider);
+            var renewed = await RenewClaimAsync(lease, cancellationToken);
+
+            return await ResumeUnderLeaseAsync(renewed, askedAt, RunTelemetry.TriggerResumer, cancellationToken);
         }
         finally
         {
             ReleaseLocally(lease.RunId);
         }
+    }
+
+    // A claim that cannot be used is given back, so the run is free for the next host at once: when
+    // the host is stopping, and when the store fails. Giving back a lease that is over changes
+    // nothing.
+    private async Task<RunLease> RenewClaimAsync(RunLease lease, CancellationToken cancellationToken)
+    {
+        RunLease? renewed = null;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            renewed = await _journal.RenewLeaseAsync(lease, _options.LeaseDuration, cancellationToken);
+        }
+        finally
+        {
+            if (renewed is null)
+            {
+                await ReleaseLeaseAsync(lease);
+            }
+        }
+
+        if (renewed is null)
+        {
+            _telemetry.CountLeaseLost();
+            throw new AgentLedgerException(
+                ErrorCodes.LeaseLost,
+                $"The lease of {lease.Owner} on run {lease.RunId} was over before the run was resumed: it expired, or another host claimed the run since. Nothing was executed.");
+        }
+
+        return renewed;
     }
 
     // A run is resumed by the class the catalog finds under its name, so a workflow that the catalog
@@ -613,7 +676,7 @@ public class WorkflowRunner : IWorkflowRunner
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be released; it expires on its own within {LeaseDuration}.", Owner, lease.RunId, _options.LeaseDuration);
+            _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be released; it expires on its own within {LeaseDuration}.", lease.Owner, lease.RunId, _options.LeaseDuration);
         }
     }
 

@@ -6,7 +6,6 @@ using AgentLedger.Common.Models;
 using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Tools;
 using AgentLedger.CommonTests.Workflows;
-using AgentLedger.Core.Helpers;
 using AgentLedger.Core.Options;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
@@ -1184,27 +1183,180 @@ public class WorkflowRunnerTests
 
     #region ResumeClaimedAsync
 
-    // A resumer whose claim the store answered after the lease was over holds nothing: another host
-    // may have claimed the run again, so nothing of it may execute here.
+    // What a resumer does: a claimed run is executed to its end and its lease is released, so nobody
+    // waits for it to expire.
     [Fact]
-    public async Task ResumeClaimedAsync_WhenTheClaimAnsweredAfterTheLease_ShouldExecuteNothing()
+    public async Task ResumeClaimedAsync_GivenAClaimedRun_ShouldExecuteItAndReleaseTheLease()
     {
         // Arrange
-        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
-        _catalog.Add(workflow);
-        var sut = CreateRunner();
-        var runId = await sut.EnqueueAsync(workflow, StepCount, TestToken);
-        var askedAt = HostMoment.Now(_timeProvider);
-        var lease = (await _journal.TryClaimRunAsync(runId, RequestOf("this-host"), TestToken)).ShouldNotBeNull();
-        _timeProvider.Advance(s_leaseDuration);
+        var (_, runId, sut) = await EnqueueCountingRunAsync();
+        var lease = (await sut.ClaimRunsAsync(maxCount: 10, TestToken)).ShouldHaveSingleItem();
 
         // Act
-        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeClaimedAsync(lease, askedAt, TestToken));
+        var run = await sut.ResumeClaimedAsync(lease, TestToken);
+
+        // Assert
+        lease.RunId.ShouldBe(runId);
+        run.ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+        (await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken)).ShouldNotBeNull();
+    }
+
+    // A lease that expired before it was used is worth nothing, even while nobody else claimed the
+    // run: another host may do so at any moment, and both would execute the same steps.
+    [Fact]
+    public async Task ResumeClaimedAsync_GivenAnExpiredLease_ShouldExecuteNothing()
+    {
+        // Arrange
+        var (workflow, runId, sut) = await EnqueueCountingRunAsync();
+        var lease = (await sut.ClaimRunsAsync(maxCount: 10, TestToken)).ShouldHaveSingleItem();
+        _storeClock.Advance(s_leaseDuration);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeClaimedAsync(lease, TestToken));
 
         // Assert
         exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
         workflow.LastRunId.ShouldBe(Guid.Empty);
         (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // A caller can hold a lease for too long. Once another host claimed the run, the old lease must
+    // execute nothing, not even an ordinary step, and must not end the lease of the other host.
+    [Fact]
+    public async Task ResumeClaimedAsync_GivenALeaseThatAnotherHostTookOver_ShouldExecuteNothingAndKeepTheOtherLease()
+    {
+        // Arrange
+        var (workflow, runId, sut) = await EnqueueCountingRunAsync();
+        var lease = (await sut.ClaimRunsAsync(maxCount: 10, TestToken)).ShouldHaveSingleItem();
+        await TakeOverAsync(runId);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeClaimedAsync(lease, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+        (await _journal.TryClaimRunAsync(runId, RequestOf("a-third-host"), TestToken)).ShouldBeNull();
+    }
+
+    // A store that takes longer than the lease to confirm it leaves nothing to work with: by the time
+    // of the answer another host may have claimed the run.
+    [Fact]
+    public async Task ResumeClaimedAsync_WhenTheStoreAnswersAfterTheLease_ShouldExecuteNothing()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var (workflow, _, sut) = await EnqueueCountingRunAsync(journal);
+        var lease = (await sut.ClaimRunsAsync(maxCount: 10, TestToken)).ShouldHaveSingleItem();
+        journal.AfterNextRenewal(() => _timeProvider.Advance(s_leaseDuration));
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeClaimedAsync(lease, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+    }
+
+    // A host that stops after a claim, and a store that fails, must both leave the run free, or no
+    // other host could take it until the lease expires.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResumeClaimedAsync_WhenTheClaimCannotBeUsed_ShouldGiveItBack(bool hostIsStopping)
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var (workflow, runId, sut) = await EnqueueCountingRunAsync(journal);
+        var lease = (await sut.ClaimRunsAsync(maxCount: 10, TestToken)).ShouldHaveSingleItem();
+        if (!hostIsStopping)
+        {
+            journal.FailNextRenewalWith(new IOException("The connection to the database was lost."));
+        }
+
+        // Act
+        var resume = () => sut.ResumeClaimedAsync(lease, new CancellationToken(canceled: hostIsStopping));
+
+        // Assert
+        if (hostIsStopping)
+        {
+            await Should.ThrowAsync<OperationCanceledException>(resume);
+        }
+        else
+        {
+            await Should.ThrowAsync<IOException>(resume);
+        }
+
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+        (await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken)).ShouldNotBeNull();
+    }
+
+    // A caller may pass the same lease twice by mistake. The second call must neither execute the run
+    // again nor release the lease that the first one works under.
+    [Fact]
+    public async Task ResumeClaimedAsync_GivenTheSameLeaseTwice_ShouldReturnNullAndKeepTheLease()
+    {
+        // Arrange
+        var (start, release, executions) = AddBlockingWorkflow();
+        var sut = CreateRunner();
+        var runId = await sut.EnqueueAsync(start.Workflow, 1, TestToken);
+        var lease = (await sut.ClaimRunsAsync(maxCount: 10, TestToken)).ShouldHaveSingleItem();
+        var first = sut.ResumeClaimedAsync(lease, TestToken);
+        await start.Entered.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+
+        // Act
+        var second = await sut.ResumeClaimedAsync(lease, TestToken);
+        var otherHost = await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken);
+        release.SetResult(1);
+        var run = await first;
+
+        // Assert
+        second.ShouldBeNull();
+        otherHost.ShouldBeNull();
+        run.ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+        executions().ShouldBe(1);
+    }
+
+    // The lease of a run can expire in the store while this runner still executes it. A resumer of the
+    // same runner that then claims the run must not execute it a second time, and must give the new
+    // claim back.
+    [Fact]
+    public async Task ResumeClaimedAsync_WhileThisRunnerExecutesTheRun_ShouldReturnNullAndGiveTheClaimBack()
+    {
+        // Arrange
+        var (start, release, executions) = AddBlockingWorkflow();
+        var sut = CreateRunner();
+        var running = sut.StartAsync(start.Workflow, 1, TestToken);
+        var runId = await start.Entered.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+        _storeClock.Advance(s_leaseDuration);
+        var lease = (await sut.ClaimRunsAsync(maxCount: 10, TestToken)).ShouldHaveSingleItem();
+
+        // Act
+        var second = await sut.ResumeClaimedAsync(lease, TestToken);
+        var otherHost = await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken);
+        release.SetResult(1);
+
+        // Assert
+        second.ShouldBeNull();
+        otherHost.ShouldNotBeNull();
+        executions().ShouldBe(1);
+        (await Should.ThrowAsync<AgentLedgerException>(() => running)).ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+    }
+
+    #endregion
+
+    #region ClaimRunsAsync
+
+    // A claim for no run at all is a mistake in the resumer, such as a count of free slots that went
+    // below zero, and must not reach the store.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task ClaimRunsAsync_GivenLessThanOneRun_ShouldThrowArgumentOutOfRangeException(int maxCount)
+    {
+        // Act & Assert
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => CreateRunner().ClaimRunsAsync(maxCount, TestToken));
     }
 
     #endregion
@@ -1560,6 +1712,33 @@ public class WorkflowRunnerTests
         }
 
         task.IsCompleted.ShouldBeTrue("The run did not stop.");
+    }
+
+    private async Task<(CountingWorkflow Workflow, Guid RunId, WorkflowRunner Runner)> EnqueueCountingRunAsync(IJournalStore? journal = null)
+    {
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var runner = CreateRunner(journal);
+
+        return (workflow, await runner.EnqueueAsync(workflow, StepCount, TestToken), runner);
+    }
+
+    // A workflow with one step that waits until the test releases it, the way a run waits for a slow
+    // model, with the id of its run once the step began and the number of times the step ran.
+    private ((DelegateWorkflow<int, int> Workflow, Task<Guid> Entered) Start, TaskCompletionSource<int> Release, Func<int> Executions) AddBlockingWorkflow()
+    {
+        var entered = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executions = 0;
+        var workflow = new DelegateWorkflow<int, int>("blocking", (context, _, token) => context.StepAsync("wait-for-the-model", _ =>
+        {
+            Interlocked.Increment(ref executions);
+            entered.TrySetResult(context.RunId);
+            return release.Task;
+        }, token));
+        _catalog.Add(workflow);
+
+        return ((workflow, entered.Task), release, () => Volatile.Read(ref executions));
     }
 
     private WorkflowRunner CreateRunner(IJournalStore? journal = null)

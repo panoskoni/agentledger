@@ -25,6 +25,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     private Action? _afterNextCreation;
     private Action? _afterNextClaim;
     private bool _failNextClaim;
+    private Action? _afterNextRenewal;
 
     /// <summary>
     /// Completes with the result of the first renewal of a lease, so a test can wait for a
@@ -64,6 +65,15 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     public void FailNextRenewalWith(Exception exception)
     {
         _renewalFailure = exception;
+    }
+
+    /// <summary>
+    /// Runs the action once the next renewal of a lease is stored, before its caller hears of it, for
+    /// example to let the time pass that the store took to answer.
+    /// </summary>
+    public void AfterNextRenewal(Action action)
+    {
+        _afterNextRenewal = action;
     }
 
     /// <summary>
@@ -215,6 +225,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
         }
 
         var renewed = await inner.RenewLeaseAsync(lease, duration, cancellationToken);
+        Interlocked.Exchange(ref _afterNextRenewal, null)?.Invoke();
         _renewalAttempted.TrySetResult(renewed);
 
         return renewed;
