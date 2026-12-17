@@ -22,6 +22,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     private bool _renewalsFail;
     private string? _appendToFollow;
     private Action? _afterAppend;
+    private Action? _beforeNextCreation;
     private Action? _afterNextCreation;
     private Action? _afterNextClaim;
     private bool _failNextClaim;
@@ -93,8 +94,17 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     }
 
     /// <summary>
+    /// Runs the action right before the next run is stored, for example to let another host create
+    /// the run first; an action that throws fails the creation and nothing is stored.
+    /// </summary>
+    public void BeforeNextCreation(Action action)
+    {
+        _beforeNextCreation = action;
+    }
+
+    /// <summary>
     /// Runs the action once the next run is stored, before its caller hears of it, for example to let
-    /// the time pass that the store took to answer.
+    /// the time pass that the store took to answer; an action that throws loses the answer.
     /// </summary>
     public void AfterNextCreation(Action action)
     {
@@ -128,9 +138,13 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
         _afterNextClaim = action;
     }
 
-    public Task<RunCreation> CreateRunAsync(WorkflowRun run, LeaseRequest? lease = null, CancellationToken cancellationToken = default)
+    public async Task<RunCreation> CreateRunAsync(WorkflowRun run, LeaseRequest? lease = null, CancellationToken cancellationToken = default)
     {
-        return RunAfterAsync(inner.CreateRunAsync(run, lease, cancellationToken), Interlocked.Exchange(ref _afterNextCreation, null));
+        Interlocked.Exchange(ref _beforeNextCreation, null)?.Invoke();
+        var creation = await inner.CreateRunAsync(run, lease, cancellationToken);
+        Interlocked.Exchange(ref _afterNextCreation, null)?.Invoke();
+
+        return creation;
     }
 
     public Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)
@@ -240,14 +254,6 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     {
         await call;
         action?.Invoke();
-    }
-
-    private static async Task<T> RunAfterAsync<T>(Task<T> call, Action? action)
-    {
-        var result = await call;
-        action?.Invoke();
-
-        return result;
     }
 
     private static IOException LostConnection()
