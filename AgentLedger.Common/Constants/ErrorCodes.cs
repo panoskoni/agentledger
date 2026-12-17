@@ -36,8 +36,8 @@ public static class ErrorCodes
 
     /// <summary>
     /// A value of the journal, such as a step result or the input of a run, cannot be read as the type
-    /// the code expects. Nothing is lost: a run that exists stays running and goes on once the type
-    /// can read the value.
+    /// the code expects, or would lose a part of itself in JSON. Nothing is lost: a run that exists
+    /// stays running and goes on once the type can read and write the value.
     /// </summary>
     public const string StepResultUnreadable = "AGLC0202-01";
 

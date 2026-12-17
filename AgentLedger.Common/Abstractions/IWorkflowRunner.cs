@@ -22,8 +22,8 @@ public interface IWorkflowRunner
     ///   to answer an HTTP request, has it even when the execution fails later.
     /// - The catalog must know the workflow under its name, as the same class; otherwise
     ///   <c>AGLC0101-01</c> is thrown before anything is stored.
-    /// - The input must survive JSON: one that cannot be read back is refused with <c>AGLC0202-01</c>
-    ///   before anything is stored.
+    /// - The input must survive JSON: one that cannot be read back, or that loses a value on the way,
+    ///   such as a value tuple, is refused with <c>AGLC0202-01</c> before anything is stored.
     /// </remarks>
     /// <returns>The id of the run.</returns>
     Task<Guid> EnqueueAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default);
@@ -59,8 +59,9 @@ public interface IWorkflowRunner
     ///   stops, and only then with the id of the run.
     /// - The catalog must know the workflow under its name, as the same class; otherwise
     ///   <c>AGLC0101-01</c> is thrown before anything is stored, because the run could never be
-    ///   resumed. An input that cannot be read back from JSON is refused with <c>AGLC0202-01</c> for
-    ///   the same reason, and the workflow gets the input as it was read back.
+    ///   resumed. An input that cannot be read back from JSON, or that loses a value on the way, such
+    ///   as a value tuple, is refused with <c>AGLC0202-01</c> as early, and the workflow gets the input
+    ///   as it was read back.
     /// - A workflow that fails is a normal outcome: the run is stored as failed and its id is
     ///   returned.
     /// - When <paramref name="cancellationToken"/> stops the run, the run stays running and an
@@ -149,8 +150,8 @@ public interface IWorkflowRunner
     /// <c>AGLC0301-01</c> when the run does not exist; <c>AGLC0304-01</c> when the run or the step
     /// named <paramref name="stepName"/> has no unknown outcome; <c>AGLC0304-02</c> when the output
     /// of a <see cref="OutcomeSettlement{TOutput}.TookEffect"/> is not of the output type of the
-    /// tool, and <c>AGLC0202-01</c> when it cannot be read back from JSON, and then the outcome stays
-    /// unknown; <c>AGLC0302-01</c> when another caller holds the run.
+    /// tool, and <c>AGLC0202-01</c> when it cannot be read back from JSON or loses a value on the way,
+    /// and then the outcome stays unknown; <c>AGLC0302-01</c> when another caller holds the run.
     /// </exception>
     /// <returns>The run as it is after the settlement.</returns>
     Task<WorkflowRun> SettleOutcomeAsync<TOutput>(Guid runId, string stepName, OutcomeSettlement<TOutput> settlement, CancellationToken cancellationToken = default);

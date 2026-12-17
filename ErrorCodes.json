@@ -24,7 +24,7 @@
     {
       "code": "AGLC0202-01",
       "name": "StepResultUnreadable",
-      "description": "A value of the journal, such as a step result or the input of a run, cannot be read as the type the code expects: a recorded member is unknown to the type, a constructor parameter without a default is missing, or the value is of another type. Usually the type changed while runs were unfinished, or it cannot be read back from JSON at all. The run stays running with the value in its journal and goes on once the type can read it; a new run with such an input is not stored, and a settlement with such an output is not recorded."
+      "description": "A value of the journal, such as a step result or the input of a run, cannot be read as the type the code expects: a recorded member is unknown to the type, a constructor parameter without a default is missing, or the value is of another type. Usually the type changed while runs were unfinished, or it cannot be read back from JSON at all. The run stays running with the value in its journal and goes on once the type can read it. An input or a settled output that cannot be read back, or that loses a value in JSON, such as a value tuple, is refused before anything is stored, and a step whose result type has public fields that JSON leaves out is not executed."
     },
     {
       "code": "AGLC0301-01",
