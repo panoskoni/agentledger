@@ -11,7 +11,7 @@ How to build and test the repository, how the projects are laid out, and the rul
 - [Branches, commits and the changelog](#branches-commits-and-the-changelog)
 
 ## Prerequisites
-- .NET SDK 10.0.401 or a later 10.0 feature band; `global.json` pins the version.
+- .NET SDK 11.0.101 or a later 11.0 feature band; `global.json` pins the version.
 - Docker, for the PostgreSQL integration tests and the sample; without it, set `AGENTLEDGER_SKIP_INTEGRATION_TESTS=true` to skip the integration tests (see [README.Tests.md](README.Tests.md)).
 - PowerShell 5.1 or later, or Bash, for the test scripts; the crash demo script runs in PowerShell.
 - Node.js 24, only to work on the React app of the portal outside Docker.
