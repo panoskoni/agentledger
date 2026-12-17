@@ -119,9 +119,11 @@ function ApprovalCard({
           }}
         >
           <Typography>{item.request}</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-            Decide by {formatDateTime(item.waitUntil)} ({formatRelative(item.waitUntil)})
-          </Typography>
+          {item.waitUntil && (
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              Decide by {formatDateTime(item.waitUntil)} ({formatRelative(item.waitUntil)})
+            </Typography>
+          )}
         </Box>
         <TextField
           label="Comment (optional)"

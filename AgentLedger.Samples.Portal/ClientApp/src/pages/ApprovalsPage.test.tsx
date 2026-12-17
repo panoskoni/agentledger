@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
 import { browser } from '../api/bffClient';
+import type { ApprovalItem } from '../api/types';
 import { approval, bob } from '../test/fixtures';
 import { renderAt } from '../test/render';
 import { server } from '../test/server';
@@ -55,6 +56,24 @@ describe('ApprovalsPage', () => {
     expect(await screen.findByText('The refund was approved.')).toBeInTheDocument();
     expect(decision).toEqual({ approved: true, comment: 'Fine' });
     expect(await screen.findByText('No refund is waiting for an approval.')).toBeInTheDocument();
+  });
+
+  // The API allows an approval without a deadline; the card must not break or invent a date.
+  it('ApprovalsPage_GivenAnApprovalWithoutADeadline_ShouldShowTheQuestionAlone', async () => {
+    // Arrange
+    const open: ApprovalItem = { ...approval, waitUntil: null };
+    server.use(
+      http.get('/api/refunds/me', () => HttpResponse.json(bob)),
+      http.get('/api/refunds/approvals', () => HttpResponse.json({ items: [open] })),
+    );
+
+    // Act
+    renderAt('/approvals');
+
+    // Assert
+    const card = await screen.findByRole('article', { name: approval.text });
+    expect(within(card).getByText('Refund 450 EUR for order-1003.')).toBeInTheDocument();
+    expect(within(card).queryByText(/Decide by/)).not.toBeInTheDocument();
   });
 
   // A decision that came too late shows why it was refused, and the card stays for another look.

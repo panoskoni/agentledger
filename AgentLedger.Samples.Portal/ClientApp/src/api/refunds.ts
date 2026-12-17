@@ -2,9 +2,11 @@ import { requestJson, signIn, UnauthorizedError } from './bffClient';
 import type {
   ApprovalDecision,
   ApprovalItem,
+  ApprovalList,
   Caller,
-  ItemsResponse,
+  NewRefund,
   RefundAccepted,
+  RefundList,
   RefundListItem,
   RefundRun,
   RefundSummary,
@@ -41,7 +43,7 @@ export function getCaller(): Promise<Caller> {
 
 /** The newest refunds of the signed-in user. */
 export async function listRefunds(limit = 20): Promise<RefundListItem[]> {
-  const response = await requestRefunds<ItemsResponse<RefundListItem>>(`?limit=${limit}`);
+  const response = await requestRefunds<RefundList>(`?limit=${limit}`);
   return response.items;
 }
 
@@ -52,12 +54,12 @@ export function getRefund(runId: string): Promise<RefundRun> {
 
 /** Files a refund request; the agent works on it in the background. */
 export function createRefund(text: string): Promise<RefundAccepted> {
-  return sendRefunds<RefundAccepted>('', { text });
+  return sendRefunds<RefundAccepted>('', { text } satisfies NewRefund);
 }
 
 /** The refunds that wait for an approver. */
 export async function listApprovals(limit = 50): Promise<ApprovalItem[]> {
-  const response = await requestRefunds<ItemsResponse<ApprovalItem>>(`/approvals?limit=${limit}`);
+  const response = await requestRefunds<ApprovalList>(`/approvals?limit=${limit}`);
   return response.items;
 }
 
