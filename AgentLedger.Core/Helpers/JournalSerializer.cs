@@ -35,6 +35,23 @@ internal static class JournalSerializer
     }
 
     /// <summary>
+    /// Whether two recorded values are the same: by value, so the order of the properties and the
+    /// spelling of a number do not matter, while a property that only one of them has does.
+    /// </summary>
+    public static bool AreEqual(string firstJson, string secondJson)
+    {
+        if (string.Equals(firstJson, secondJson, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        using var first = JsonDocument.Parse(firstJson);
+        using var second = JsonDocument.Parse(secondJson);
+
+        return JsonElement.DeepEquals(first.RootElement, second.RootElement);
+    }
+
+    /// <summary>
     /// Reads a recorded value as <typeparamref name="T"/>; a missing value reads as the default.
     /// </summary>
     /// <remarks>

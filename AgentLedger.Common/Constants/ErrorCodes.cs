@@ -78,6 +78,11 @@ public static class ErrorCodes
     public const string SettlementOutputMismatch = "AGLC0304-02";
 
     /// <summary>
+    /// The run id a caller chose belongs to a run of another workflow or with another input.
+    /// </summary>
+    public const string RunIdConflict = "AGLC0305-01";
+
+    /// <summary>
     /// The policy of a tool or the budget of a model call cannot be applied: a retry budget is out
     /// of range, or a tool that is not safe to retry has a budget of more than one attempt.
     /// </summary>

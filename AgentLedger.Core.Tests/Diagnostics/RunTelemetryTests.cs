@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
 using AgentLedger.Common.Exceptions;
 using AgentLedger.Common.Models;
@@ -25,6 +26,7 @@ public sealed class RunTelemetryTests : IDisposable
     private const string WorkflowName = "telemetry";
 
     private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+    private static readonly Guid s_chosenRunId = Guid.Parse("019c0a00-0000-7000-8000-000000000001");
     private static readonly WorkflowRunnerOptions s_runnerOptions = new() { Owner = "this-host" };
     private static readonly TimeSpan s_leaseDuration = s_runnerOptions.LeaseDuration;
 
@@ -42,7 +44,7 @@ public sealed class RunTelemetryTests : IDisposable
     public RunTelemetryTests()
     {
         _journal = new InMemoryJournalStore(_storeClock);
-        _sut = new WorkflowRunner(_journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, s_runnerOptions, _metrics.GetRequiredService<IMeterFactory>());
+        _sut = CreateRunner(_journal);
     }
 
     // Every call passes the test's token, so a cancelled test run stops quickly.
@@ -283,6 +285,104 @@ public sealed class RunTelemetryTests : IDisposable
         var spans = _spans.SpansOf(trace.TraceId);
         spans.Single(span => span.DisplayName == $"invoke_workflow {WorkflowName}").GetTagItem("error.type").ShouldBe(ErrorCodes.LeaseLost);
         spans.Single(span => span.DisplayName == "step wait-for-the-model").GetTagItem("agentledger.step.outcome").ShouldBe("Stopped");
+    }
+
+    // A database that is down shows first where runs are created. The failed start must be an error in
+    // the trace and in the metrics, or a dashboard would show a host that does nothing as healthy.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartAsync_WhenTheStoreFailsToCreateTheRun_ShouldRecordAFailedExecution(bool callerChoosesTheId)
+    {
+        // Arrange
+        using var runDurations = new MetricCollector<double>(_metrics.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.run.duration");
+        var journal = new FaultyJournalStore(_journal);
+        journal.BeforeNextCreation(() => throw new TimeoutException("The database did not answer."));
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        using var trace = _spans.StartTrace();
+        var sut = CreateRunner(journal);
+
+        // Act
+        await Should.ThrowAsync<TimeoutException>(() => callerChoosesTheId
+            ? sut.StartAsync(workflow, 2, s_chosenRunId, TestToken)
+            : sut.StartAsync(workflow, 2, TestToken));
+
+        // Assert
+        var runSpan = _spans.SpansOf(trace.TraceId).ShouldHaveSingleItem();
+        runSpan.Status.ShouldBe(ActivityStatusCode.Error);
+        runSpan.GetTagItem("error.type").ShouldBe(typeof(TimeoutException).FullName);
+        runDurations.GetMeasurementSnapshot().ShouldHaveSingleItem().Tags["agentledger.run.outcome"].ShouldBe("Error");
+    }
+
+    // A request sent again for a run that ended executes nothing, so it must not count as an
+    // execution, or the number of runs would grow with every retry of a client.
+    [Fact]
+    public async Task StartAsync_GivenARunThatCompleted_ShouldRecordNoExecution()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        await _sut.StartAsync(workflow, 2, s_chosenRunId, TestToken);
+        using var runDurations = new MetricCollector<double>(_metrics.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.run.duration");
+        using var trace = _spans.StartTrace();
+
+        // Act
+        await _sut.StartAsync(workflow, 2, s_chosenRunId, TestToken);
+
+        // Assert
+        _spans.SpansOf(trace.TraceId).ShouldBeEmpty();
+        runDurations.GetMeasurementSnapshot().ShouldBeEmpty();
+    }
+
+    // A host that loses the race for a new run began a span already. The host that won executes the
+    // run and records it; a second execution in the telemetry would look like a run executed twice.
+    [Fact]
+    public async Task StartAsync_WhenAnotherHostStartsTheRunFirst_ShouldRecordNoExecution()
+    {
+        // Arrange
+        using var runDurations = new MetricCollector<double>(_metrics.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.run.duration");
+        var journal = new FaultyJournalStore(_journal);
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var runOfTheOtherHost = new WorkflowRun { RunId = s_chosenRunId, WorkflowName = workflow.Name, InputJson = "2", Status = RunStatus.Running, CreatedAt = s_startTime, UpdatedAt = s_startTime };
+        Task<RunCreation>? created = null;
+        journal.BeforeNextCreation(() => created = _journal.CreateRunAsync(runOfTheOtherHost, RequestOf("another-host"), TestToken));
+        using var trace = _spans.StartTrace();
+
+        // Act
+        await CreateRunner(journal).StartAsync(workflow, 2, s_chosenRunId, TestToken);
+
+        // Assert
+        (await created.ShouldNotBeNull()).ShouldBeOfType<RunCreation.Created>();
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+        _spans.SpansOf(trace.TraceId).ShouldBeEmpty();
+        runDurations.GetMeasurementSnapshot().ShouldBeEmpty();
+    }
+
+    // When the run of the race was only enqueued, this host executes it: one execution, beside the
+    // span that was taken back and not under it.
+    [Fact]
+    public async Task StartAsync_WhenAnotherHostEnqueuesTheRunFirst_ShouldRecordOneExecution()
+    {
+        // Arrange
+        using var runDurations = new MetricCollector<double>(_metrics.GetRequiredService<IMeterFactory>(), AgentLedgerDiagnostics.MeterName, "agentledger.run.duration");
+        var journal = new FaultyJournalStore(_journal);
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        Task<Guid>? enqueued = null;
+        journal.BeforeNextCreation(() => enqueued = _sut.EnqueueAsync(workflow, 2, s_chosenRunId, TestToken));
+        using var trace = _spans.StartTrace();
+
+        // Act
+        await CreateRunner(journal).StartAsync(workflow, 2, s_chosenRunId, TestToken);
+
+        // Assert
+        (await enqueued.ShouldNotBeNull()).ShouldBe(s_chosenRunId);
+        var runSpan = _spans.SpansOf(trace.TraceId).Single(span => span.DisplayName == $"invoke_workflow {CountingWorkflow.WorkflowName}");
+        runSpan.ParentSpanId.ShouldBe(trace.SpanId);
+        runSpan.GetTagItem("agentledger.run.outcome").ShouldBe(nameof(RunStatus.Completed));
+        runDurations.GetMeasurementSnapshot().ShouldHaveSingleItem();
     }
 
     #endregion
@@ -601,6 +701,11 @@ public sealed class RunTelemetryTests : IDisposable
     {
         _spans.Dispose();
         _metrics.Dispose();
+    }
+
+    private WorkflowRunner CreateRunner(IJournalStore journal)
+    {
+        return new WorkflowRunner(journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance, s_runnerOptions, _metrics.GetRequiredService<IMeterFactory>());
     }
 
     private static LeaseRequest RequestOf(string owner)

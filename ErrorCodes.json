@@ -62,6 +62,11 @@
       "description": "A settlement that the call took effect gives an output of another type than the tool returns, so the workflow could not read it back or would read default values. Nothing is recorded, and the outcome can be settled again with the output type of the tool."
     },
     {
+      "code": "AGLC0305-01",
+      "name": "RunIdConflict",
+      "description": "The run id a caller chose belongs to a run of another workflow or with another input, so it is not the same request sent again. The first run is unchanged. The inputs are compared as JSON, so a property added to the input type since the first call makes them differ as well. Use a new id for new work."
+    },
+    {
       "code": "AGLC0401-01",
       "name": "ToolPolicyInvalid",
       "description": "The policy of a tool or the budget of a model call cannot be applied: a retry budget has fewer than one attempt, a negative delay or a timeout outside 10 ms to 1 day, or a tool that is not safe to retry has a budget of more than one attempt."

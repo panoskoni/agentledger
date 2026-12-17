@@ -27,6 +27,29 @@ public interface IWorkflowRunner
     Task<Guid> EnqueueAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Stores a run under an id the caller chose, unless that run is stored already, so a caller that
+    /// did not get the answer can send the same request again.
+    /// </summary>
+    /// <remarks>
+    /// - The same id with the same workflow and input returns the id and changes nothing, whatever
+    ///   became of the run meanwhile. Inputs are compared as JSON, by value and not by the order of
+    ///   the properties.
+    /// - The id is unique in the whole store, across workflows, for as long as the run is stored.
+    ///   Every tool call of the run sends it to its target as a part of the idempotency key, so an id
+    ///   must never be used again for other work, not even in another database.
+    /// - A caller that answers untrusted clients must not take the id from them without a check of who
+    ///   owns it, because <c>AGLC0305-01</c> tells that a run exists.
+    /// </remarks>
+    /// <param name="workflow">The workflow.</param>
+    /// <param name="input">The input of the run.</param>
+    /// <param name="runId">The id of the run, such as <c>Guid.CreateVersion7()</c>, kept by the caller before the call.</param>
+    /// <param name="cancellationToken">Stops the write.</param>
+    /// <exception cref="ArgumentException"><paramref name="runId"/> is empty.</exception>
+    /// <exception cref="Exceptions.AgentLedgerException"><c>AGLC0305-01</c> when the id belongs to a run of another workflow or with another input.</exception>
+    /// <returns>The id of the run.</returns>
+    Task<Guid> EnqueueAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, Guid runId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Starts a run of a workflow and executes it until it completes, fails or its host stops.
     /// </summary>
     /// <remarks>
@@ -46,6 +69,32 @@ public interface IWorkflowRunner
     /// </remarks>
     /// <returns>The id of the run.</returns>
     Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Starts a run under an id the caller chose and executes it, or goes on with the run that has
+    /// the id already.
+    /// </summary>
+    /// <remarks>
+    /// - The same id with the same workflow and input never starts a second run. A run that is free,
+    ///   because it was only enqueued or its host crashed, is executed after its last recorded step, as
+    ///   by <see cref="ResumeAsync"/>.
+    /// - A run that ended, waits or has an unknown outcome is left as it is; a failed one is not
+    ///   executed again, so a new attempt needs a new id.
+    /// - A run that another caller or another host executes is left to it, and the id is returned
+    ///   without waiting. The id alone therefore does not say that the run ended: read its state with
+    ///   <see cref="GetRunAsync"/>. A run that is still running and that nobody executes any more goes
+    ///   on with a resumer or the next call.
+    /// - The rules for the id are those of
+    ///   <see cref="EnqueueAsync{TInput, TOutput}(IWorkflow{TInput, TOutput}, TInput, Guid, CancellationToken)"/>.
+    /// </remarks>
+    /// <param name="workflow">The workflow.</param>
+    /// <param name="input">The input of the run.</param>
+    /// <param name="runId">The id of the run, such as <c>Guid.CreateVersion7()</c>, kept by the caller before the call.</param>
+    /// <param name="cancellationToken">Stops the execution; the run stays running.</param>
+    /// <exception cref="ArgumentException"><paramref name="runId"/> is empty.</exception>
+    /// <exception cref="Exceptions.AgentLedgerException"><c>AGLC0305-01</c> when the id belongs to a run of another workflow or with another input.</exception>
+    /// <returns>The id of the run.</returns>
+    Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, Guid runId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Continues a run after its last recorded step. A run that already completed or failed is

@@ -79,12 +79,10 @@ public class WorkflowRunner : IWorkflowRunner
 
     public async Task<Guid> EnqueueAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(workflow);
-        ArgumentException.ThrowIfNullOrWhiteSpace(workflow.Name);
-        await EnsureRegisteredAsync(workflow, cancellationToken);
+        await EnsureStartableAsync(workflow, cancellationToken);
 
         // Stored without a lease, so the first resumer that looks claims it.
-        var run = CreateRun(workflow, input);
+        var run = CreateRun(workflow, input, NewRunId());
         if (await _journal.CreateRunAsync(run, lease: null, cancellationToken) is not RunCreation.Created)
         {
             throw RunExistsException(run);
@@ -95,41 +93,24 @@ public class WorkflowRunner : IWorkflowRunner
         return run.RunId;
     }
 
+    public async Task<Guid> EnqueueAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, Guid runId, CancellationToken cancellationToken = default)
+    {
+        EnsureNotEmpty(runId);
+        await EnsureStartableAsync(workflow, cancellationToken);
+        await StoreOnceAsync(CreateRun(workflow, input, runId), cancellationToken);
+
+        return runId;
+    }
+
     public async Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(workflow);
-        ArgumentException.ThrowIfNullOrWhiteSpace(workflow.Name);
-        await EnsureRegisteredAsync(workflow, cancellationToken);
+        await EnsureStartableAsync(workflow, cancellationToken);
 
-        var created = CreateRun(workflow, input);
-
-        // The span of the first execution starts before the run is stored, so the run stores it as
-        // the trace every later execution links to.
-        using var activity = RunTelemetry.StartRun(created, resumed: false);
-        var run = created with { TraceParent = RunTelemetry.CurrentTraceParent() };
-
-        // Claimed before the run is stored, and stored with the lease of this runner, so no caller
-        // and no resumer can take the run before this one executes it.
+        var run = CreateRun(workflow, input, NewRunId());
         ClaimLocally(run.RunId);
         try
         {
-            await TrackExecutionAsync(activity, run.WorkflowName, async () =>
-            {
-                var askedAt = HostMoment.Now(_timeProvider);
-                var lease = await _journal.CreateRunAsync(run, LeaseRequest, cancellationToken) switch
-                {
-                    RunCreation.Created { Lease: { } granted } => granted,
-                    RunCreation.Created => throw new InvalidOperationException($"The journal store created run {run.RunId} without the lease it was asked for."),
-                    _ => throw RunExistsException(run)
-                };
-                _logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
-
-                return await RunUnderLeaseAsync(
-                    lease,
-                    askedAt,
-                    (keeper, token) => ExecuteAsync(workflow, run, input, recordedSteps: [], lease.FencingToken, keeper, activity, token),
-                    cancellationToken);
-            });
+            await ExecuteNewRunAsync(workflow, run, input, mayExist: false, cancellationToken);
         }
         finally
         {
@@ -137,6 +118,49 @@ public class WorkflowRunner : IWorkflowRunner
         }
 
         return run.RunId;
+    }
+
+    public async Task<Guid> StartAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, Guid runId, CancellationToken cancellationToken = default)
+    {
+        EnsureNotEmpty(runId);
+        await EnsureStartableAsync(workflow, cancellationToken);
+
+        var requested = CreateRun(workflow, input, runId);
+        if (!_activeRuns.TryAdd(runId, 0))
+        {
+            // Another caller of this runner works on the run, or is about to create it. The run is
+            // left to that caller, but it is stored first, without a lease: the store then decides
+            // who created it, and nobody gets the id of a run that does not exist because the other
+            // caller failed.
+            await StoreOnceAsync(requested, cancellationToken);
+            return runId;
+        }
+
+        try
+        {
+            // Read before the run is created, because the span of an execution begins before the
+            // creation, and a request sent again usually executes nothing.
+            var stored = await _journal.GetRunAsync(runId, cancellationToken);
+            if (stored is null)
+            {
+                if (await ExecuteNewRunAsync(workflow, requested, input, mayExist: true, cancellationToken))
+                {
+                    return runId;
+                }
+
+                // Another host created the run between the read and the creation.
+                stored = await GetExistingRunAsync(runId, cancellationToken);
+            }
+
+            EnsureSameRequest(stored, requested);
+            await ContinueIfFreeAsync(stored, cancellationToken);
+        }
+        finally
+        {
+            ReleaseLocally(runId);
+        }
+
+        return runId;
     }
 
     public async Task<WorkflowRun> ResumeAsync(Guid runId, CancellationToken cancellationToken = default)
@@ -324,11 +348,116 @@ public class WorkflowRunner : IWorkflowRunner
         return renewed;
     }
 
+    private static void EnsureNotEmpty(Guid runId)
+    {
+        if (runId == Guid.Empty)
+        {
+            throw new ArgumentException("The id of a run must not be empty.", nameof(runId));
+        }
+    }
+
+    // The same id means the same request only when the workflow and the input are the same too.
+    // Returning the id of a run that does other work would hide a mistake of the caller.
+    private static void EnsureSameRequest(WorkflowRun stored, WorkflowRun requested)
+    {
+        if (!string.Equals(stored.WorkflowName, requested.WorkflowName, StringComparison.Ordinal))
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.RunIdConflict,
+                $"The run {stored.RunId} exists already and belongs to workflow '{stored.WorkflowName}', not '{requested.WorkflowName}'; use a new id for a new run.");
+        }
+
+        if (!JournalSerializer.AreEqual(stored.InputJson, requested.InputJson))
+        {
+            throw new AgentLedgerException(
+                ErrorCodes.RunIdConflict,
+                $"The run {stored.RunId} of workflow '{stored.WorkflowName}' exists already with another input; use a new id for a new run.");
+        }
+    }
+
+    private async Task<WorkflowRun> GetExistingRunAsync(Guid runId, CancellationToken cancellationToken)
+    {
+        return await _journal.GetRunAsync(runId, cancellationToken)
+            ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
+    }
+
+    // Stores a run whose id the caller chose, without a lease, unless the same run is stored already.
+    private async Task StoreOnceAsync(WorkflowRun run, CancellationToken cancellationToken)
+    {
+        if (await _journal.CreateRunAsync(run, lease: null, cancellationToken) is RunCreation.Created)
+        {
+            _logger.LogInformation("Enqueued run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
+            return;
+        }
+
+        EnsureSameRequest(await GetExistingRunAsync(run.RunId, cancellationToken), run);
+        _logger.LogInformation("Run {RunId} of workflow {WorkflowName} was requested again; it is stored already.", run.RunId, run.WorkflowName);
+    }
+
+    // Creates a run under a lease of this runner and executes it; the caller holds the run locally.
+    // The run is stored together with the lease, so no other host and no resumer can take it before
+    // this runner executes it. Returns false, without a trace of an execution, when the run existed
+    // already and that may happen.
+    private async Task<bool> ExecuteNewRunAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, WorkflowRun requested, TInput input, bool mayExist, CancellationToken cancellationToken)
+    {
+        // The span of the first execution starts before the run is stored, so the run stores it as
+        // the trace every later execution links to. The creation is a part of the execution: a store
+        // that fails to create the run ends the span as an error.
+        using var activity = RunTelemetry.StartRun(requested, resumed: false);
+        var run = requested with { TraceParent = RunTelemetry.CurrentTraceParent() };
+
+        var executed = await TrackExecutionAsync(activity, run.WorkflowName, async () =>
+        {
+            var askedAt = HostMoment.Now(_timeProvider);
+            var creation = await _journal.CreateRunAsync(run, LeaseRequest, cancellationToken);
+            if (creation is not RunCreation.Created created)
+            {
+                return mayExist ? null : throw RunExistsException(run);
+            }
+
+            var lease = created.Lease
+                ?? throw new InvalidOperationException($"The journal store created run {run.RunId} without the lease it was asked for.");
+            _logger.LogInformation("Started run {RunId} of workflow {WorkflowName}.", run.RunId, run.WorkflowName);
+
+            return await RunUnderLeaseAsync(
+                lease,
+                askedAt,
+                (keeper, token) => ExecuteAsync(workflow, run, input, recordedSteps: [], lease.FencingToken, keeper, activity, token),
+                cancellationToken);
+        });
+
+        return executed is not null;
+    }
+
+    // Goes on with a run that a caller started again, when nobody executes it; the caller holds the
+    // run locally. A run that another host executes is left to it: starting a run again is no mistake,
+    // so it is not refused as a resume is.
+    private async Task ContinueIfFreeAsync(WorkflowRun run, CancellationToken cancellationToken)
+    {
+        if (run.Status is not RunStatus.Running && !IsExpired(run))
+        {
+            _logger.LogInformation("Run {RunId} of workflow {WorkflowName} was started again; it is {Status}, so nothing is executed.", run.RunId, run.WorkflowName, run.Status);
+            return;
+        }
+
+        var askedAt = HostMoment.Now(_timeProvider);
+        if (await _journal.TryClaimRunAsync(run.RunId, LeaseRequest, cancellationToken) is not { } lease)
+        {
+            _logger.LogInformation("Run {RunId} of workflow {WorkflowName} was started again; it is left to the host that holds its lease.", run.RunId, run.WorkflowName);
+            return;
+        }
+
+        await ResumeUnderLeaseAsync(lease, askedAt, RunTelemetry.TriggerCaller, cancellationToken);
+    }
+
     // A run is resumed by the class the catalog finds under its name, so a workflow that the catalog
     // does not know, or knows as another class, is not started: its run could never be resumed, or
     // would be resumed by other code with an input of another type.
-    private async Task EnsureRegisteredAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, CancellationToken cancellationToken)
+    private async Task EnsureStartableAsync<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(workflow);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflow.Name);
+
         var registeredType = await _catalog.FindWorkflowTypeAsync(workflow.Name, cancellationToken);
         if (registeredType != workflow.GetType())
         {
@@ -340,13 +469,18 @@ public class WorkflowRunner : IWorkflowRunner
         }
     }
 
-    private WorkflowRun CreateRun<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input)
+    private Guid NewRunId()
+    {
+        return Guid.CreateVersion7(_timeProvider.GetUtcNow());
+    }
+
+    private WorkflowRun CreateRun<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, Guid runId)
     {
         var now = _timeProvider.GetUtcNow();
 
         return new WorkflowRun
         {
-            RunId = Guid.CreateVersion7(now),
+            RunId = runId,
             WorkflowName = workflow.Name,
             InputJson = JournalSerializer.Serialize(input),
             Status = RunStatus.Running,
@@ -359,7 +493,7 @@ public class WorkflowRunner : IWorkflowRunner
         };
     }
 
-    // The runner makes the id of every run itself, so an existing run means a clash of two new ids;
+    // For an id that the runner made itself: an existing run then means a clash of two new ids, and
     // executing it would mix two runs in one journal.
     private static InvalidOperationException RunExistsException(WorkflowRun run)
     {
@@ -554,7 +688,7 @@ public class WorkflowRunner : IWorkflowRunner
             _telemetry.CountResume(stored.WorkflowName, trigger);
         }
 
-        return await TrackExecutionAsync(activity, stored.WorkflowName, async () =>
+        return (await TrackExecutionAsync(activity, stored.WorkflowName, async () =>
         {
             try
             {
@@ -564,7 +698,7 @@ public class WorkflowRunner : IWorkflowRunner
             {
                 throw keeper.LeaseLost(exception);
             }
-        });
+        }))!;
     }
 
     private async Task<WorkflowRun> ExecuteStoredRunAsync(WorkflowRun stored, RunLease lease, LeaseKeeper keeper, bool resumed, Activity? activity, CancellationToken cancellationToken)
@@ -616,13 +750,20 @@ public class WorkflowRunner : IWorkflowRunner
         return await (Task<WorkflowRun>)resume.Invoke(this, [workflow, run, recordedSteps, lease.FencingToken, keeper, activity, cancellationToken])!;
     }
 
-    // Records how an execution of a run ended, also when it ended with an exception.
-    private async Task<WorkflowRun> TrackExecutionAsync(Activity? activity, string workflowName, Func<Task<WorkflowRun>> execution)
+    // Records how an execution of a run ended, also when it ended with an exception. An execution that
+    // returns null did not take place and leaves no trace.
+    private async Task<WorkflowRun?> TrackExecutionAsync(Activity? activity, string workflowName, Func<Task<WorkflowRun?>> execution)
     {
         var startedAt = _timeProvider.GetTimestamp();
         try
         {
             var run = await execution();
+            if (run is null)
+            {
+                RunTelemetry.DiscardRun(activity);
+                return null;
+            }
+
             _telemetry.EndRun(activity, workflowName, run, _timeProvider.GetElapsedTime(startedAt));
 
             return run;

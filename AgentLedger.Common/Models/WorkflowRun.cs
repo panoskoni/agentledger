@@ -10,7 +10,8 @@ namespace AgentLedger.Common.Models;
 public sealed record WorkflowRun
 {
     /// <summary>
-    /// The run id; a version 7 GUID, so runs sort by creation time.
+    /// The run id: a version 7 GUID, so runs sort by creation time, unless the caller chose another
+    /// one.
     /// </summary>
     public required Guid RunId { get; init; }
 

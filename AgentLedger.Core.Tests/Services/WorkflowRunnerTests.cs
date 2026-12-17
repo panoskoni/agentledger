@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Constants;
@@ -20,6 +21,9 @@ public class WorkflowRunnerTests
     private const int StepCount = 5;
 
     private static readonly DateTimeOffset s_startTime = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+
+    // An id that a caller chose and kept, so it can send its request again.
+    private static readonly Guid s_chosenRunId = Guid.Parse("019c0a00-0000-7000-8000-000000000001");
     private static readonly WorkflowRunnerOptions s_runnerOptions = new() { Owner = "this-host" };
     private static readonly TimeSpan s_leaseDuration = s_runnerOptions.LeaseDuration;
 
@@ -792,6 +796,256 @@ public class WorkflowRunnerTests
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
     }
 
+    // The id of the caller is the id of the run, or a caller that lost the answer could not find it.
+    [Fact]
+    public async Task StartAsync_GivenANewRunId_ShouldExecuteTheRunUnderThatId()
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Assert
+        runId.ShouldBe(s_chosenRunId);
+        workflow.LastRunId.ShouldBe(s_chosenRunId);
+        (await sut.GetRunAsync(s_chosenRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+    }
+
+    // The case of issue #20: a caller that did not get the answer sends the same request again. The
+    // first run is the answer, whatever became of it, and nothing of it runs a second time. A failed
+    // run is not tried again under its id, because its failed steps are recorded for good.
+    [Theory]
+    [InlineData(RunStatus.Completed)]
+    [InlineData(RunStatus.Failed)]
+    [InlineData(RunStatus.OutcomeUnknown)]
+    [InlineData(RunStatus.Waiting)]
+    [InlineData(RunStatus.Expired)]
+    public async Task StartAsync_GivenARunThatHasNothingToExecute_ShouldReturnItsIdAndLeaveItAsItIs(RunStatus status)
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+        var stored = CreateStoredRun(StepCount.ToString(CultureInfo.InvariantCulture)) with { Status = status, WaitUntil = status is RunStatus.Waiting ? s_startTime.AddDays(1) : null };
+        await _journal.CreateRunAsync(stored, cancellationToken: TestToken);
+
+        // Act
+        var runId = await CreateRunner().StartAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Assert
+        runId.ShouldBe(s_chosenRunId);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+        (await _journal.GetRunAsync(s_chosenRunId, TestToken)).ShouldBe(stored);
+    }
+
+    // An approval that nobody decided in time has ended, so a start that meets it ends the run as a
+    // resume does, instead of reporting a run that waits for a decision nobody can give any more.
+    [Fact]
+    public async Task StartAsync_GivenAWaitingRunAfterItsDeadline_ShouldEndItAsExpired()
+    {
+        // Arrange
+        var workflow = new RefundApprovalWorkflow(_counter);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        await sut.StartAsync(workflow, 25m, s_chosenRunId, TestToken);
+        _timeProvider.Advance(RefundApprovalWorkflow.ExpiresAfter);
+
+        // Act
+        await sut.StartAsync(workflow, 25m, s_chosenRunId, TestToken);
+
+        // Assert
+        (await sut.GetRunAsync(s_chosenRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Expired);
+        _counter.CountOf(0).ShouldBe(1);
+        _counter.CountOf(1).ShouldBe(0);
+    }
+
+    // A caller without a resumer starts the run again after its host crashed. The start must finish
+    // the work after the last recorded step, not only report a run that nobody executes.
+    [Fact]
+    public async Task StartAsync_GivenTheRunOfACrashedHost_ShouldContinueAfterItsLastStep()
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+        await StoreRunOfAnotherHostAsync();
+        _storeClock.Advance(s_leaseDuration);
+        var sut = CreateRunner();
+
+        // Act
+        await sut.StartAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Assert
+        var run = (await sut.GetRunAsync(s_chosenRunId, TestToken)).ShouldNotBeNull();
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("15");
+        _counter.CountOf(0).ShouldBe(0);
+        Enumerable.Range(1, StepCount - 1).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // The first start still executes on another host, or that host crashed a moment ago and its lease
+    // is live. Sending a request again is no mistake, so the caller gets the id and no error, and
+    // the run is left to the host that holds it.
+    [Fact]
+    public async Task StartAsync_GivenARunUnderTheLeaseOfAnotherHost_ShouldReturnItsIdWithoutExecutingIt()
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+        await StoreRunOfAnotherHostAsync();
+
+        // Act
+        var runId = await CreateRunner().StartAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Assert
+        runId.ShouldBe(s_chosenRunId);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+        (await _journal.GetRunAsync(s_chosenRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await _journal.TryClaimRunAsync(s_chosenRunId, RequestOf("a-third-host"), TestToken)).ShouldBeNull();
+    }
+
+    // A run that was only enqueued is free, so a start under the same id executes it at once.
+    [Fact]
+    public async Task StartAsync_GivenAnEnqueuedRun_ShouldExecuteIt()
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+        var sut = CreateRunner();
+        await sut.EnqueueAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Act
+        await sut.StartAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Assert
+        (await sut.GetRunAsync(s_chosenRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // The client gave up waiting and sends its request again while this runner still works on it. The
+    // step must not run twice, and the second call returns at once with the id of the running run.
+    [Fact]
+    public async Task StartAsync_WhileThisRunnerExecutesTheRun_ShouldReturnItsIdWithoutWaiting()
+    {
+        // Arrange
+        var (start, release, executions) = AddBlockingWorkflow();
+        var sut = CreateRunner();
+        var first = sut.StartAsync(start.Workflow, 1, s_chosenRunId, TestToken);
+        await start.Entered.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+
+        // Act
+        var second = await sut.StartAsync(start.Workflow, 1, s_chosenRunId, TestToken);
+        var whileItRuns = await sut.GetRunAsync(s_chosenRunId, TestToken);
+        release.SetResult(1);
+
+        // Assert
+        second.ShouldBe(s_chosenRunId);
+        whileItRuns.ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await first).ShouldBe(s_chosenRunId);
+        executions().ShouldBe(1);
+    }
+
+    // Two callers of one runner start the run at the same moment and the first one fails to create
+    // it. The second one got an id already, so the run must exist; nobody executes it, which the
+    // documentation says, until a resumer or the next call does.
+    [Fact]
+    public async Task StartAsync_WhenTheFirstOfTwoCallersFails_ShouldKeepTheRunForTheNextCall()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var workflow = AddCountingWorkflow();
+        var sut = CreateRunner(journal);
+        Task<Guid>? second = null;
+        journal.BeforeNextCreation(() =>
+        {
+            second = sut.StartAsync(workflow, StepCount, s_chosenRunId, TestToken);
+            throw new TimeoutException("The database did not answer.");
+        });
+
+        // Act
+        await Should.ThrowAsync<TimeoutException>(() => sut.StartAsync(workflow, StepCount, s_chosenRunId, TestToken));
+        var returned = await second.ShouldNotBeNull();
+        var afterTheFailure = await sut.GetRunAsync(s_chosenRunId, TestToken);
+        await sut.StartAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Assert
+        returned.ShouldBe(s_chosenRunId);
+        afterTheFailure.ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+        (await sut.GetRunAsync(s_chosenRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // Another host can create the run between the look of this runner and its own creation. The run
+    // exists once, and this runner goes on with it when nobody holds it.
+    [Fact]
+    public async Task StartAsync_WhenAnotherHostCreatesTheRunFirst_ShouldExecuteThatRunOnce()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        var workflow = AddCountingWorkflow();
+        var sut = CreateRunner(journal);
+        Task<Guid>? other = null;
+        journal.BeforeNextCreation(() => other = CreateRunner().EnqueueAsync(workflow, StepCount, s_chosenRunId, TestToken));
+
+        // Act
+        await sut.StartAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Assert
+        (await other.ShouldNotBeNull()).ShouldBe(s_chosenRunId);
+        (await sut.GetRunAsync(s_chosenRunId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+        Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // The same id for other work is a mistake of the caller. Returning the first run would let it
+    // believe that its new order was handled, so it must hear of it, and the first run must not change.
+    [Theory]
+    [InlineData(CountingWorkflow.WorkflowName, "4")]
+    [InlineData("another-workflow", "5")]
+    public async Task StartAsync_GivenTheIdOfAnotherRequest_ShouldThrowRunIdConflictAndLeaveTheRunAsItIs(string workflowName, string inputJson)
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+        var stored = CreateStoredRun(inputJson) with { WorkflowName = workflowName };
+        await _journal.CreateRunAsync(stored, cancellationToken: TestToken);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().StartAsync(workflow, StepCount, s_chosenRunId, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunIdConflict);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+        (await _journal.GetRunAsync(s_chosenRunId, TestToken)).ShouldBe(stored);
+        (await _journal.TryClaimRunAsync(s_chosenRunId, RequestOf("another-host"), TestToken)).ShouldNotBeNull().FencingToken.ShouldBe(1);
+    }
+
+    // The same mistake while the first run executes in this runner: the second caller must not get the
+    // id of a run that does other work.
+    [Fact]
+    public async Task StartAsync_WhileThisRunnerExecutesTheRunOfAnotherRequest_ShouldThrowRunIdConflict()
+    {
+        // Arrange
+        var (start, release, _) = AddBlockingWorkflow();
+        var sut = CreateRunner();
+        var first = sut.StartAsync(start.Workflow, 1, s_chosenRunId, TestToken);
+        await start.Entered.WaitAsync(TimeSpan.FromSeconds(30), TestToken);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.StartAsync(start.Workflow, 2, s_chosenRunId, TestToken));
+        release.SetResult(1);
+        await first;
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunIdConflict);
+    }
+
+    // An empty id is a variable nobody set. Every caller that makes this mistake would share one run.
+    [Fact]
+    public async Task StartAsync_GivenAnEmptyRunId_ShouldThrowArgumentException()
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+
+        // Act & Assert
+        (await Should.ThrowAsync<ArgumentException>(() => CreateRunner().StartAsync(workflow, StepCount, Guid.Empty, TestToken))).ParamName.ShouldBe("runId");
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+    }
+
     #endregion
 
     #region EnqueueAsync
@@ -831,6 +1085,114 @@ public class WorkflowRunnerTests
         // Assert
         run.Status.ShouldBe(RunStatus.Completed);
         Enumerable.Range(0, StepCount).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // A broker can deliver a message twice, and a client can send its request again. The second call
+    // must get the first run, or the order would be handled twice.
+    [Fact]
+    public async Task EnqueueAsync_GivenTheSameRequestTwice_ShouldStoreOneRun()
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+        var sut = CreateRunner();
+        var first = await sut.EnqueueAsync(workflow, StepCount, s_chosenRunId, TestToken);
+        var stored = await sut.GetRunAsync(s_chosenRunId, TestToken);
+        _timeProvider.Advance(TimeSpan.FromMinutes(1));
+
+        // Act
+        var second = await sut.EnqueueAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Assert
+        first.ShouldBe(s_chosenRunId);
+        second.ShouldBe(s_chosenRunId);
+        (await sut.GetRunAsync(s_chosenRunId, TestToken)).ShouldBe(stored);
+        (await sut.ClaimRunsAsync(maxCount: 10, TestToken)).ShouldHaveSingleItem();
+    }
+
+    // The worst moment for a lost answer: the database stored the run and the connection broke. The
+    // caller cannot know, so it sends the request again and must find the run it has already.
+    [Fact]
+    public async Task EnqueueAsync_WhenTheAnswerOfTheStoreWasLost_ShouldReturnTheRunOnTheNextCall()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.AfterNextCreation(() => throw new TimeoutException("The database did not answer."));
+        var workflow = AddCountingWorkflow();
+        var sut = CreateRunner(journal);
+        await Should.ThrowAsync<TimeoutException>(() => sut.EnqueueAsync(workflow, StepCount, s_chosenRunId, TestToken));
+
+        // Act
+        var runId = await sut.EnqueueAsync(workflow, StepCount, s_chosenRunId, TestToken);
+
+        // Assert
+        runId.ShouldBe(s_chosenRunId);
+        (await sut.ClaimRunsAsync(maxCount: 10, TestToken)).ShouldHaveSingleItem();
+    }
+
+    // A release can declare the properties of the input in another order, or a serializer can write a
+    // number with more digits. That is still the same request, and refusing it would stop a retry.
+    [Fact]
+    public async Task EnqueueAsync_GivenTheSameInputWrittenInAnotherWay_ShouldReturnTheFirstRun()
+    {
+        // Arrange
+        var workflow = AddPaymentWorkflow();
+        var stored = CreateStoredRun("""{"Amount":25.00,"OrderId":"order-1"}""") with { WorkflowName = workflow.Name };
+        await _journal.CreateRunAsync(stored, cancellationToken: TestToken);
+
+        // Act
+        var runId = await CreateRunner().EnqueueAsync(workflow, new PaymentRequest("order-1", 25m), s_chosenRunId, TestToken);
+
+        // Assert
+        runId.ShouldBe(s_chosenRunId);
+    }
+
+    // Other input is other work, also when only one value differs or the input has a property that the
+    // first one did not have: nobody can tell whether the old run would do what is asked now.
+    [Theory]
+    [InlineData("""{"OrderId":"order-1","Amount":30}""")]
+    [InlineData("""{"OrderId":"order-1"}""")]
+    public async Task EnqueueAsync_GivenTheIdOfARunWithAnotherInput_ShouldThrowRunIdConflict(string storedInputJson)
+    {
+        // Arrange
+        var workflow = AddPaymentWorkflow();
+        var stored = CreateStoredRun(storedInputJson) with { WorkflowName = workflow.Name };
+        await _journal.CreateRunAsync(stored, cancellationToken: TestToken);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().EnqueueAsync(workflow, new PaymentRequest("order-1", 25m), s_chosenRunId, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunIdConflict);
+        exception.Message.ShouldNotContain("order-1");
+        (await _journal.GetRunAsync(s_chosenRunId, TestToken)).ShouldBe(stored);
+    }
+
+    // The id counts for the whole store, so the run of another workflow with an equal input is no match.
+    [Fact]
+    public async Task EnqueueAsync_GivenTheIdOfARunOfAnotherWorkflow_ShouldThrowRunIdConflict()
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+        var other = new DelegateWorkflow<int, int>("another-workflow", (_, input, _) => Task.FromResult(input));
+        _catalog.Add(other);
+        var sut = CreateRunner();
+        await sut.EnqueueAsync(other, StepCount, s_chosenRunId, TestToken);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.EnqueueAsync(workflow, StepCount, s_chosenRunId, TestToken));
+        exception.ErrorCode.ShouldBe(ErrorCodes.RunIdConflict);
+    }
+
+    // Same rule as for a start: an empty id is a variable nobody set.
+    [Fact]
+    public async Task EnqueueAsync_GivenAnEmptyRunId_ShouldThrowArgumentException()
+    {
+        // Arrange
+        var workflow = AddCountingWorkflow();
+
+        // Act & Assert
+        (await Should.ThrowAsync<ArgumentException>(() => CreateRunner().EnqueueAsync(workflow, StepCount, Guid.Empty, TestToken))).ParamName.ShouldBe("runId");
+        (await _journal.GetRunAsync(Guid.Empty, TestToken)).ShouldBeNull();
     }
 
     // A run that no host can find again could never be resumed, so it must not be stored either.
@@ -1714,10 +2076,48 @@ public class WorkflowRunnerTests
         task.IsCompleted.ShouldBeTrue("The run did not stop.");
     }
 
-    private async Task<(CountingWorkflow Workflow, Guid RunId, WorkflowRunner Runner)> EnqueueCountingRunAsync(IJournalStore? journal = null)
+    private CountingWorkflow AddCountingWorkflow()
     {
         var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
         _catalog.Add(workflow);
+
+        return workflow;
+    }
+
+    // A workflow whose input has properties, for the comparison of two inputs; it is only enqueued.
+    private DelegateWorkflow<PaymentRequest, string> AddPaymentWorkflow()
+    {
+        var workflow = new DelegateWorkflow<PaymentRequest, string>("paying", (_, input, _) => Task.FromResult(input.OrderId));
+        _catalog.Add(workflow);
+
+        return workflow;
+    }
+
+    // A run of the counting workflow as the first request left it in the store.
+    private static WorkflowRun CreateStoredRun(string inputJson)
+    {
+        return new WorkflowRun
+        {
+            RunId = s_chosenRunId,
+            WorkflowName = CountingWorkflow.WorkflowName,
+            InputJson = inputJson,
+            Status = RunStatus.Running,
+            CreatedAt = s_startTime,
+            UpdatedAt = s_startTime
+        };
+    }
+
+    // The run of the counting workflow on another host, which holds its lease and recorded one step.
+    private async Task StoreRunOfAnotherHostAsync()
+    {
+        await _journal.CreateRunAsync(CreateStoredRun(StepCount.ToString(CultureInfo.InvariantCulture)), RequestOf("another-host"), TestToken);
+        var firstStep = new StepRecord { RunId = s_chosenRunId, Sequence = 0, Name = "step-0", Status = StepStatus.Completed, ResultJson = "1", StartedAt = s_startTime, CompletedAt = s_startTime };
+        await _journal.AppendStepAsync(firstStep, fencingToken: 1, TestToken);
+    }
+
+    private async Task<(CountingWorkflow Workflow, Guid RunId, WorkflowRunner Runner)> EnqueueCountingRunAsync(IJournalStore? journal = null)
+    {
+        var workflow = AddCountingWorkflow();
         var runner = CreateRunner(journal);
 
         return (workflow, await runner.EnqueueAsync(workflow, StepCount, TestToken), runner);
