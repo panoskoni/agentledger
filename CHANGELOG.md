@@ -1,5 +1,9 @@
 # Changelog
 
+## vNext
+- Compares the public API of the packages with release 0.2.0. ([#20](https://github.com/panoskoni/agentledger/issues/20))
+  - Package validation compares the packages alone again. The comparison across `net10.0` and `net11.0` and the suppressions of the breaks in 0.2.0 are gone.
+
 ## 0.2.0
 - Lets approvers settle unknown payments in the portal, backs the security of the portal and the refund agent with tests, generates the API types of its app, keeps forms when a session ends, and checks the health of the sample hosts. ([#21](https://github.com/panoskoni/agentledger/issues/21))
   - The approvals page lists the refunds whose payment is unknown, with the idempotency key to look up at the payment provider, and settles them with the charge that was found or the reason there is none. `GET /refunds/settlements` gives the list to approvers, without their own refunds and without the window of 200 requests that the approvals have.
