@@ -40,6 +40,15 @@ public class JournalSerializerTests
         exception.InnerException.ShouldNotBeNull();
     }
 
+    // A type that is no longer polymorphic does not know which of its cases was recorded.
+    [Fact]
+    public void Deserialize_GivenACaseOfATypeThatIsNoLongerPolymorphic_ShouldThrowStepResultUnreadable()
+    {
+        // Act & Assert
+        Should.Throw<AgentLedgerException>(() => JournalSerializer.Deserialize<OrderWithoutTheAmount>("""{"$type":"gift","OrderId":"order-1"}""", "the order"))
+            .ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+    }
+
     // The values that version 0.1.0 recorded for types that did not change must go on reading, or every
     // unfinished run would stop with the upgrade.
     [Fact]
@@ -62,6 +71,7 @@ public class JournalSerializerTests
     [InlineData(typeof(OrderWithANewOptionalParameter), """OrderWithANewOptionalParameter { OrderId = order-1, Amount = 25, Currency = EUR }""")]
     [InlineData(typeof(OrderWithARenameThatKeepsTheName), """OrderWithARenameThatKeepsTheName { OrderId = order-1, Total = 25 }""")]
     [InlineData(typeof(OrderThatSkipsWhatWasRemoved), """OrderThatSkipsWhatWasRemoved { OrderId = order-1 }""")]
+    [InlineData(typeof(OrderThatKeepsWhatWasRemoved), """order-1, Amount: 25""")]
     public void Deserialize_GivenATypeChangedWithCare_ShouldReadTheRecordedValues(Type type, string expected)
     {
         // Act
@@ -223,6 +233,19 @@ public class JournalSerializerTests
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Skip)]
     private sealed record OrderThatSkipsWhatWasRemoved(string OrderId);
+
+    private sealed class OrderThatKeepsWhatWasRemoved
+    {
+        public string? OrderId { get; init; }
+
+        [JsonExtensionData]
+        public Dictionary<string, JsonElement> Others { get; init; } = [];
+
+        public override string ToString()
+        {
+            return $"{OrderId}, {string.Join(", ", Others.Select(other => $"{other.Key}: {other.Value}"))}";
+        }
+    }
 
     private sealed record OrderWithParametersLeftOutWhenEmpty(
         string OrderId,
