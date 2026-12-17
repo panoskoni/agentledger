@@ -8,6 +8,7 @@ import { LandingPage } from './pages/LandingPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { RefundDetailsPage } from './pages/RefundDetailsPage';
 import { RefundsPage } from './pages/RefundsPage';
+import { SignedInPage } from './pages/SignedInPage';
 
 /** The pages of the portal; the BFF serves index.html for every one of them. */
 export const routes: RouteObject[] = [
@@ -26,6 +27,7 @@ export const routes: RouteObject[] = [
               { path: 'refunds', element: <RefundsPage /> },
               { path: 'refunds/:runId', element: <RefundDetailsPage /> },
               { path: 'approvals', element: <ApprovalsPage /> },
+              { path: 'signed-in', element: <SignedInPage /> },
             ],
           },
           { path: '*', element: <NotFoundPage /> },

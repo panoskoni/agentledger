@@ -35,7 +35,12 @@ export const browser = {
 
 /** Starts the sign-in at the identity provider, coming back to the given path afterwards. */
 export function signIn(returnUrl: string = browser.currentPath()): void {
-  browser.assign(`/bff/login?returnUrl=${encodeURIComponent(returnUrl)}`);
+  browser.assign(signInUrl(returnUrl));
+}
+
+/** The address that starts the sign-in and comes back to the given path afterwards. */
+export function signInUrl(returnUrl: string): string {
+  return `/bff/login?returnUrl=${encodeURIComponent(returnUrl)}`;
 }
 
 /** Ends the session at the BFF and at the identity provider. */
