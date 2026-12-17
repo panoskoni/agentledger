@@ -5,7 +5,9 @@ How to install AgentLedger, write workflows and tools, and run the refund agent 
 ## Table of contents
 - [Installation](#installation)
 - [Runs and resumes](#runs-and-resumes)
+- [The id of a run](#the-id-of-a-run)
 - [The PostgreSQL store and the resumer](#the-postgresql-store-and-the-resumer)
+- [Options](#options)
 - [Approvals](#approvals)
 - [Tools and their safety](#tools-and-their-safety)
 - [Model calls](#model-calls)
@@ -107,8 +109,35 @@ public class OrderConfirmationHandler(IWorkflowRunner runner, OrderConfirmationW
 - A run is executed by one caller at a time. The caller holds a lease on the run and renews it while it executes; another caller or host is refused until the lease ends. A host that cannot renew its lease, for example because the database does not answer, stops the work when the lease ends: `StartAsync` or `ResumeAsync` throws `AgentLedgerException` with `AGLS0301-01`, and the run stays running for the next host.
 - A workflow stops by its token, so pass it on. A plain step that ignores its token runs to its end even after the lease ended, while another host may start the step again; a tool call and a model call are let go.
 - A workflow cannot swallow a stop. When the host stops, the lease ends, the store fails or the journal does not match the code, the run stays running even when the workflow catches the exception and returns a value. A `catch` around a step should name `StepFailedException`, the only exception that says something about the step.
+- An `AgentLedgerException` that the workflow throws itself fails the run like any other exception; only the ones that the library raised leave it running.
 - A workflow that returns while its host is stopping is completed by the next resume, which replays its steps and runs none of them again.
 - The in-memory store keeps runs only while the process lives; the PostgreSQL store keeps them in a database that several hosts can share.
+
+## The id of a run
+A caller that loses the answer of `EnqueueAsync` or `StartAsync` cannot know whether the run exists. It chooses the id itself, keeps it, and sends the same request again:
+
+```csharp
+var runId = Guid.CreateVersion7();
+await confirmations.SaveAsync(orderId, runId, cancellationToken);
+await runner.EnqueueAsync(workflow, orderId, runId, cancellationToken);
+```
+
+- The same id with the same workflow and input is the same request: it returns the first run, also when two hosts get it at the same moment. Another workflow or another input is refused with `AGLC0305-01`, and the first run stays as it is.
+- The inputs are compared as JSON. An input type that gained a property since the first call makes them differ, so a request that is repeated across such a deployment is refused.
+- `StartAsync` goes on with a run that nobody executes, such as the run of a host that crashed. A run that another caller or host executes is left to it and the call returns at once, so read the state with `GetRunAsync` instead of assuming that the run ended.
+- A run that failed is not executed again under its id. A new attempt is new work and needs a new id.
+- A start can return a run that is still `Running` and that nobody executes any more, for example when the first of two callers failed. The resumer goes on with it; without one, call `StartAsync` or `ResumeAsync` again.
+- Never use an id again for other work, not even in another database: the idempotency keys of the tool calls start with it, and a payment provider that still knows a key answers with the old payment.
+- Do not take the id from an untrusted client without checking who owns it, because `AGLC0305-01` tells that a run exists.
+
+A caller that has only a string, such as the id of a message, derives the id from it. The result is the same on every delivery of the message:
+
+```csharp
+var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{workflow.Name}\n{messageId}")).AsSpan(0, 16);
+hash[6] = (byte)((hash[6] & 0x0F) | 0x80); // Version 8: an id with a layout of its own.
+hash[8] = (byte)((hash[8] & 0x3F) | 0x80); // The variant of the standard.
+var runId = new Guid(hash, bigEndian: true);
+```
 
 ## The PostgreSQL store and the resumer
 The PostgreSQL store replaces the in-memory one, and the resumer executes enqueued runs, runs whose host stopped and runs that were decided or settled:
@@ -125,10 +154,42 @@ await app.Services.MigrateAgentLedgerDatabaseAsync();
 
 - The tables live in the `agentledger` schema. `MigrateAgentLedgerDatabaseAsync` applies the migrations of the package; a deployment that migrates on its own can run `dotnet ef migrations script` against the `AgentLedger.EntityFrameworkCore` project instead.
 - `EnqueueAsync` stores a run and returns its id at once; a resumer on any host executes it. `StartAsync` still executes the run inline.
-- The resumer looks for work every 10 seconds and executes at most 4 runs at once by default; `ResumerOptions` changes both. A host that crashed keeps its lease for at most 30 seconds; the next look of another host's resumer with a free slot then takes its runs over, so within about 40 seconds by default.
+- A host with its own `NpgsqlDataSource` registers it and calls `AddAgentLedgerPostgreSql()` without a connection string. `services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString))` needs no further package; `AddNpgsqlDataSource` comes with the package `Npgsql.DependencyInjection`. The data source must reach the primary server, because claims and steps are written.
+- The resumer looks for work every 10 seconds and executes at most 4 runs at once by default; [`ResumerOptions`](#options) changes both. A host that crashed keeps its lease for at most 30 seconds; the next look of another host's resumer with a free slot then takes its runs over, so within about 40 seconds by default.
 - The store judges the leases by a clock of its own: the clock of the database, so the clocks of the hosts do not have to agree for them. The deadline of an approval is judged by the clock of the host, so keep the hosts in sync for it.
 - `new InMemoryJournalStore()` judges its leases by the system clock. A test that moves a fake clock to let a lease expire passes the same clock to the store, `new InMemoryJournalStore(timeProvider)`; `AddAgentLedger()` does that with the registered `TimeProvider`.
-- A store of your own implements `IJournalStore`: it sets and judges every lease by one clock that all hosts share, refuses to renew a lease that expired, and answers the creation of a run that exists with `RunCreation.AlreadyExists`. The comments on the interface hold the full contract.
+- A store of your own implements `IJournalStore`: it sets and judges every lease by one clock that all hosts share, refuses to renew a lease that expired, and answers the creation of a run that exists with `RunCreation.AlreadyExists`. It throws `AgentLedgerException` with the codes that the contract names; its constructor accepts the codes in `ErrorCodes`. The comments on the interface hold the full contract.
+- A resumer of your own claims runs with `WorkflowRunner.ClaimRunsAsync` and passes every lease to `ResumeClaimedAsync`, which renews it first and executes nothing when it is over.
+
+## Options
+The host sets the options with the standard `Configure`, from its configuration or in code, before or after the registration of AgentLedger:
+
+```csharp
+services.Configure<WorkflowRunnerOptions>(configuration.GetSection("AgentLedger:Runner"));
+services.Configure<ResumerOptions>(options => options.MaxConcurrentRuns = 8);
+```
+
+```json
+{
+  "AgentLedger": {
+    "Runner": { "LeaseDuration": "00:01:00", "HeartbeatInterval": "00:00:20" }
+  }
+}
+```
+
+| Option | Default | Rule |
+|--------|---------|------|
+| `WorkflowRunnerOptions.Owner` | the machine name and a new GUID | not blank; a name of its own for every process |
+| `WorkflowRunnerOptions.LeaseDuration` | 30 seconds | above zero and below one day; the same on every host that shares a database |
+| `WorkflowRunnerOptions.HeartbeatInterval` | 10 seconds | above zero and at most half of `LeaseDuration` |
+| `ResumerOptions.PollInterval` | 10 seconds | above zero and below one day |
+| `ResumerOptions.MaxRunsPerPoll` | 10 | at least 1 |
+| `ResumerOptions.MaxConcurrentRuns` | 4 | at least 1 |
+
+- A value that breaks its rule fails the start of the host with an `OptionsValidationException`. Write a duration with its units: `"30"` reads as 30 days.
+- The values are read once, so a changed configuration needs a restart.
+- The section names are the host's choice; the library reads none by itself.
+- Version 0.1.0 took a `WorkflowRunnerOptions` from a singleton and `ResumerOptions` as an argument of `AddAgentLedgerResumer`. A host that still registers one of them as a service does not start, and the message names the replacement.
 
 ## Approvals
 A workflow waits for a person with `WaitForApprovalAsync`. The run stops with `RunStatus.Waiting` and holds no thread while it waits:

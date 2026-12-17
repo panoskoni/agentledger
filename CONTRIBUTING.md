@@ -31,7 +31,7 @@ dotnet build AgentLedger.slnx
 |---------|---------|
 | `AgentLedger.Common` | The contract: `IWorkflow`, `IWorkflowContext`, `IWorkflowRunner`, `IJournalStore`, `IWorkflowCatalog`, `ITool` and `ICheckableTool`, the tool policies and retry budgets, the journal models, the error codes and the exceptions. Tool authors and store implementers reference only this project, which depends on `Microsoft.Extensions.AI.Abstractions` and nothing else. |
 | `AgentLedger.Core` | The engine: `WorkflowRunner`, the step replay, the tool and model calls with their Polly retry budgets, the in-memory journal store, and the spans and metrics. |
-| `AgentLedger.Hosting` | Registration in a .NET host through `AddAgentLedger()` and `AddAgentLedgerWorkflow<TWorkflow>()`, the background resumer (`AddAgentLedgerResumer()`) and the startup check of the registered workflows. |
+| `AgentLedger.Hosting` | Registration in a .NET host through `AddAgentLedger()` and `AddAgentLedgerWorkflow<TWorkflow>()`, the background resumer (`AddAgentLedgerResumer()`) and the startup checks of the options and the registered workflows. |
 | `AgentLedger.EntityFrameworkCore` | The PostgreSQL journal store on EF Core and Npgsql, its migrations, `AddAgentLedgerPostgreSql()` and `MigrateAgentLedgerDatabaseAsync()`. |
 | `AgentLedger.Samples.RefundAgent` | An ASP.NET Core host that shows the library on a refund workflow: a model reads the request, a tool looks the order up, a person approves large refunds, and a checkable tool pays them. |
 | `AgentLedger.Samples.FakePayments` | The payment API of the sample, in a service of its own: it charges every call, answers late at random, and lists the charges of an idempotency key. |

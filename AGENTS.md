@@ -73,6 +73,7 @@ A change that breaks one of these rules is wrong, even when the tests pass.
   - A failed step, an unknown tool outcome, a run that waits for an approval and a rejected tool call keep their own types: `StepFailedException`, `ToolOutcomeUnknownException`, `WorkflowSuspendedException` and `ToolRejectedException`. An invalid argument throws the standard `ArgumentException` types.
 - **Telemetry:** spans and metrics carry no inputs, outputs or exception messages, and metrics carry no run id.
 - **The public API:** a change that package validation reports is a breaking change. A deliberate break goes into a `CompatibilitySuppressions.xml` of its project, gets a "Breaking" line in the changelog and a reason in `docs/DESIGN.md`, and needs the owner's approval first.
+- **No internals between packages:** a library uses only the public API of another one; `InternalsVisibleTo` is for test projects, and `PublicSurfaceTests` fails otherwise.
 - **Dependencies:** every package version is pinned exactly, in its project file, or in `Directory.Build.props` for the banned API analyzer of every project. The libraries stay on the lowest versions that work ([docs/DESIGN.md](docs/DESIGN.md#18-tracing-the-refund-agent-sample-and-release-010) section 18), so a host is not forced onto newer packages; raising a version or adding a package in a library needs the owner's approval.
 
 ## Code style
@@ -81,7 +82,7 @@ A change that breaks one of these rules is wrong, even when the tests pass.
 - **Layout:** projects sit flat at the root and are named `AgentLedger.<Part>`; test folders mirror the folders of the project under test.
 - **C#:** file-scoped namespaces, `var`, Allman braces, block bodies for methods, primary constructors for services, collection expressions, switch expressions and patterns. Fields are `_camelCase`, static fields `s_camelCase`, constants PascalCase.
 - **Async:** methods end in `Async`, and `CancellationToken cancellationToken = default` is the last parameter and is always passed on.
-- **Options:** `public sealed` classes with `init` properties and documented defaults. A sample binds its options with a `SectionName` constant and `GetSection(...).Get<T>()`; a library takes its options in the registration method or the constructor, which checks the values and throws `ArgumentOutOfRangeException`.
+- **Options:** `public sealed` classes with documented defaults. The options of a library have settable properties, come from `services.Configure<T>(...)` and are checked at startup by an `IValidateOptions<T>`; a setter and not `init`, because the source generator of the configuration binder skips `init` without an error. A sample has `init` properties and binds them with a `SectionName` constant and `GetSection(...).Get<T>()`.
 - **Registration:** grouped extension methods such as `AddAgentLedger()`, each ending in `return services;`.
 - **Endpoints of the samples:** minimal APIs and one handler class per resource. Every endpoint that a sample answers itself has an XML comment with a `<response code>` for every status; the routes the portal forwards to the refund agent are the exception.
 - **Logging:** `ILogger<T>` with structured templates, PascalCase placeholders and full sentences that end in a period.
