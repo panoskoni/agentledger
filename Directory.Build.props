@@ -42,6 +42,10 @@
     <AgentLedgerApiBaseline>0.1.0</AgentLedgerApiBaseline>
     <_AgentLedgerBaselinePackage>$(MSBuildThisFileDirectory)artifacts/baseline/$(MSBuildProjectName).$(AgentLedgerApiBaseline).nupkg</_AgentLedgerBaselinePackage>
     <PackageValidationBaselinePath Condition="Exists('$(_AgentLedgerBaselinePackage)')">$(_AgentLedgerBaselinePackage)</PackageValidationBaselinePath>
+    <!-- The package check and CompareApiAcrossFrameworks in Directory.Build.targets share the file, and
+         each would call the entries of the other unnecessary. -->
+    <ApiCompatPermitUnnecessarySuppressions>true</ApiCompatPermitUnnecessarySuppressions>
+    <ApiCompatPreserveUnnecessarySuppressions>true</ApiCompatPreserveUnnecessarySuppressions>
   </PropertyGroup>
 
   <!-- Paths in the packages are normalised on CI only, because locally the debugger needs the real

@@ -1,0 +1,47 @@
+<Project>
+
+  <!-- Package validation compares the public API per target framework. The baseline release has only
+       net10.0 and this version only net11.0, so it reports the dropped framework (PKV006, recorded in
+       the CompatibilitySuppressions.xml of each library) and compares nothing else: a removed member
+       would pack without a word. This target hands the assemblies of both packages to the comparison
+       of the SDK, so an API break still fails the pack. It stops by itself once the baseline is a
+       release with the current framework, which package validation compares again; remove it then. -->
+  <Target Name="CompareApiAcrossFrameworks"
+          AfterTargets="Pack"
+          DependsOnTargets="CollectApiCompatInputs;FindReferenceAssembliesForReferences"
+          Condition="'$(EnablePackageValidation)' == 'true' and '$(IsPackable)' == 'true' and '$(PackageValidationBaselinePath)' != ''">
+    <PropertyGroup>
+      <_AgentLedgerBaselineFolder>$(MSBuildProjectDirectory)/$(IntermediateOutputPath)baseline-$(AgentLedgerApiBaseline)/</_AgentLedgerBaselineFolder>
+    </PropertyGroup>
+
+    <Unzip SourceFiles="$(PackageValidationBaselinePath)" DestinationFolder="$(_AgentLedgerBaselineFolder)" SkipUnchangedFiles="true" />
+
+    <PropertyGroup>
+      <_AgentLedgerBaselineHasFramework Condition="Exists('$(_AgentLedgerBaselineFolder)lib/$(TargetFramework)')">true</_AgentLedgerBaselineHasFramework>
+    </PropertyGroup>
+
+    <!-- A suppression names both assemblies. Their paths in the packages replace the paths on this
+         machine, so a recorded break counts on every machine. -->
+    <ItemGroup>
+      <_AgentLedgerLeftPath Include=".+[\\/](.+)" ReplacementString="lib/net10.0/$1" />
+      <_AgentLedgerRightPath Include=".+[\\/](.+)" ReplacementString="lib/$(TargetFramework)/$1" />
+    </ItemGroup>
+
+    <Microsoft.DotNet.ApiCompat.Task.ValidateAssembliesTask
+      Condition="'$(_AgentLedgerBaselineHasFramework)' != 'true'"
+      LeftAssemblies="$(_AgentLedgerBaselineFolder)lib/net10.0/$(AssemblyName).dll"
+      RightAssemblies="@(IntermediateAssembly->'%(FullPath)')"
+      LeftAssembliesReferences="@(ReferencePathWithRefAssemblies, ',')"
+      RightAssembliesReferences="@(ReferencePathWithRefAssemblies, ',')"
+      LeftAssembliesTransformationPattern="@(_AgentLedgerLeftPath)"
+      RightAssembliesTransformationPattern="@(_AgentLedgerRightPath)"
+      RoslynAssembliesPath="$(RoslynAssembliesPath)"
+      NoWarn="$(NoWarn)"
+      GenerateSuppressionFile="$(ApiCompatGenerateSuppressionFile)"
+      PreserveUnnecessarySuppressions="$(ApiCompatPreserveUnnecessarySuppressions)"
+      PermitUnnecessarySuppressions="$(ApiCompatPermitUnnecessarySuppressions)"
+      SuppressionFiles="@(ApiCompatSuppressionFile)"
+      SuppressionOutputFile="$(ApiCompatSuppressionOutputFile)" />
+  </Target>
+
+</Project>
