@@ -21,7 +21,8 @@ public sealed class RefundOptions
     /// <summary>
     /// The users who may see every refund, approve or reject refunds and settle unknown payments, by
     /// their <c>sub</c>. Nobody by default. Approving is a decision of a person, so the host does not
-    /// start when this names a machine, <c>client:</c> and a <c>client_id</c>.
+    /// start when this names a machine, as <c>client:</c> and a <c>client_id</c> or as one of
+    /// <c>Authentication:AllowedClients</c>.
     /// </summary>
     public string[] Approvers { get; init; } = [];
 }

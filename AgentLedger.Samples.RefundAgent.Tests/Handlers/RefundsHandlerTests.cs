@@ -10,11 +10,13 @@ using AgentLedger.Samples.RefundAgent.Dtos.Refunds.Requests;
 using AgentLedger.Samples.RefundAgent.Dtos.Refunds.Responses;
 using AgentLedger.Samples.RefundAgent.Handlers;
 using AgentLedger.Samples.RefundAgent.Models;
+using AgentLedger.Samples.RefundAgent.Options;
 using AgentLedger.Samples.RefundAgent.Services;
 using AgentLedger.Samples.RefundAgent.Stores;
 using AgentLedger.Samples.RefundAgent.Tests.Fixtures;
 using AgentLedger.Samples.RefundAgent.Tools;
 using AgentLedger.Samples.RefundAgent.Workflows;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentLedger.Samples.RefundAgent.Tests.Handlers;
@@ -817,13 +819,15 @@ public sealed class RefundsHandlerTests : IAsyncDisposable
         (await _factory.ResumeAsync(runId)).Status.ShouldBe(RunStatus.Waiting);
     }
 
-    // Where the provider gives a machine its client id as the subject, the startup check cannot tell
-    // the entry from a user; the token can.
+    // Where the provider gives a machine its client id as the subject, the entry looks like that of a
+    // user. The start of the host refuses it, so the test puts it in afterwards: the token has to be
+    // enough to refuse the machine.
     [Fact]
     public async Task DecideRefundAsync_GivenAMachineNamedAsApproverByItsSubject_ShouldReturnForbidden()
     {
         // Arrange
-        await using var factory = _factory.WithWebHostBuilder(builder => builder.UseSetting("Refunds:Approvers:1", "refund-importer"));
+        await using var factory = _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddSingleton(new RefundOptions { Approvers = [TestTokens.Bob.Id, "refund-importer"] })));
         var machine = factory.CreateClient();
         machine.DefaultRequestHeaders.Authorization = new("Bearer", TestTokens.Create(new TestCaller("refund-importer", "Refund importer", "refund-importer")));
 

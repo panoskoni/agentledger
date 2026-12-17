@@ -23,6 +23,9 @@ public sealed class StartupTests : IAsyncDisposable
     [Theory]
     [InlineData("client:refund-importer")]
     [InlineData("Client:refund-importer")]
+    [InlineData(" client:refund-importer")]
+    [InlineData("refund-importer")]
+    [InlineData(" refund-importer ")]
     [InlineData(" ")]
     public async Task ConfigureServices_GivenAnApproverThatIsNotAUser_ShouldNotStart(string approver)
     {
