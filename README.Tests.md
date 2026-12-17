@@ -30,7 +30,7 @@ The folders inside a test project mirror the folders of the project under test.
 - **Microsoft.Testing.Extensions.TrxReport and CodeCoverage** for the TRX report and the Cobertura coverage file of every test project.
 - **Testcontainers** for PostgreSQL in the integration tests. One container, on the pinned image `postgres:18.7-alpine`, serves the whole run, and every test gets a database of its own.
 
-The integration tests run on the lowest package versions the libraries ask for: EF Core 10 and Npgsql 10, which come with the store, and Microsoft.Extensions.AI 10.11.1. The other test projects use the 11.0 packages. No test project runs the store on EF Core 11; the refund agent does, so the crash demo covers it.
+The integration tests run on the lowest package versions the libraries ask for: EF Core 11.0.0 and Npgsql 11.0.0, which come with the store, and Microsoft.Extensions.AI 11.0.0. The other test projects use later patches, and the refund agent runs the store on EF Core 11.0.1, which the crash demo covers.
 
 ## Running the tests
 ```powershell
