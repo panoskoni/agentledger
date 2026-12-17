@@ -5,11 +5,14 @@ import type {
   ApprovalList,
   Caller,
   NewRefund,
+  PaymentSettlement,
   RefundAccepted,
   RefundList,
   RefundListItem,
   RefundRun,
   RefundSummary,
+  SettlementItem,
+  SettlementList,
 } from './types';
 
 /** Reads from the refund endpoints, with the token of the user behind the session. */
@@ -52,6 +55,17 @@ export async function listApprovals(limit = 50): Promise<ApprovalItem[]> {
 /** Approves or rejects a waiting refund. */
 export function decideApproval(runId: string, decision: ApprovalDecision): Promise<unknown> {
   return sendRefunds(`/${encodeURIComponent(runId)}/approval`, decision);
+}
+
+/** The refunds whose payment has an unknown outcome, without those of the caller. */
+export async function listSettlements(limit = 50): Promise<SettlementItem[]> {
+  const response = await requestRefunds<SettlementList>(`/settlements?limit=${limit}`);
+  return response.items;
+}
+
+/** Says whether an unknown payment was made, with its charge or the reason there is none. */
+export function settlePayment(runId: string, settlement: PaymentSettlement): Promise<unknown> {
+  return sendRefunds(`/${encodeURIComponent(runId)}/settlement`, settlement);
 }
 
 /** The public counts; the BFF calls the agent with its own client token, so no sign-in is needed. */

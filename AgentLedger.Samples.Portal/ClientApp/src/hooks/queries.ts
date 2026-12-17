@@ -8,8 +8,10 @@ import {
   getSummary,
   listApprovals,
   listRefunds,
+  listSettlements,
+  settlePayment,
 } from '../api/refunds';
-import type { ApprovalDecision, RefundRun } from '../api/types';
+import type { ApprovalDecision, PaymentSettlement, RefundRun } from '../api/types';
 import { isActive } from '../utils/status';
 import { confirmSession } from './session';
 
@@ -22,6 +24,7 @@ const queryKeys = {
   refunds: ['refunds'] as const,
   refund: (runId: string) => ['refunds', runId] as const,
   approvals: ['approvals'] as const,
+  settlements: ['settlements'] as const,
 };
 
 /**
@@ -72,6 +75,11 @@ export function useApprovals(enabled: boolean) {
   return useQuery({ queryKey: queryKeys.approvals, queryFn: () => listApprovals(), enabled });
 }
 
+/** The refunds whose payment is unknown; only approvers may read them. */
+export function useSettlements(enabled: boolean) {
+  return useQuery({ queryKey: queryKeys.settlements, queryFn: () => listSettlements(), enabled });
+}
+
 /** Files a refund request and refreshes the list. */
 export function useCreateRefund() {
   const queryClient = useQueryClient();
@@ -96,6 +104,23 @@ export function useDecideApproval() {
       Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.approvals }),
         queryClient.invalidateQueries({ queryKey: queryKeys.refunds }),
+      ]),
+  });
+}
+
+/** Settles an unknown payment and refreshes what it changes. */
+export function useSettlePayment() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ runId, settlement }: { runId: string; settlement: PaymentSettlement }) => {
+      await confirmSession(queryClient);
+      return settlePayment(runId, settlement);
+    },
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.settlements }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.refunds }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.summary }),
       ]),
   });
 }

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { browser } from '../api/bffClient';
 import type { ApprovalItem } from '../api/types';
-import { approval, bob } from '../test/fixtures';
+import { approval, bob, unknownPayment } from '../test/fixtures';
 import { renderAt } from '../test/render';
 import { server } from '../test/server';
 
@@ -18,6 +18,10 @@ describe('ApprovalsPage', () => {
         listed = true;
         return HttpResponse.json({ items: [approval] });
       }),
+      http.get('/api/refunds/settlements', () => {
+        listed = true;
+        return HttpResponse.json({ items: [unknownPayment] });
+      }),
     );
 
     // Act
@@ -27,7 +31,7 @@ describe('ApprovalsPage', () => {
     expect(
       await screen.findByText('Only approvers can see the refunds that wait for an approval.'),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('article')).not.toBeInTheDocument();
     expect(listed).toBe(false);
   });
 
@@ -74,6 +78,26 @@ describe('ApprovalsPage', () => {
     const card = await screen.findByRole('article', { name: approval.text });
     expect(within(card).getByText('Refund 450 EUR for order-1003.')).toBeInTheDocument();
     expect(within(card).queryByText(/Decide by/)).not.toBeInTheDocument();
+  });
+
+  // The two lists are read apart; one that fails must not hide what waits in the other.
+  it('ApprovalsPage_GivenSettlementsThatFailToLoad_ShouldStillShowTheApprovals', async () => {
+    // Arrange
+    server.use(
+      http.get('/api/refunds/me', () => HttpResponse.json(bob)),
+      http.get('/api/refunds/approvals', () => HttpResponse.json({ items: [approval] })),
+      http.get('/api/refunds/settlements', () => new HttpResponse(null, { status: 500 })),
+    );
+
+    // Act
+    renderAt('/approvals');
+
+    // Assert
+    const settlements = await screen.findByRole('region', { name: 'Unknown payments' });
+    expect(
+      await within(settlements).findByRole('button', { name: 'Try again' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole('article', { name: approval.text })).toBeInTheDocument();
   });
 
   // A decision that came too late shows why it was refused, and the card stays for another look.

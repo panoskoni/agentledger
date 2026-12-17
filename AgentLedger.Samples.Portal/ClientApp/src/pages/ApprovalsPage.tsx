@@ -9,20 +9,25 @@ import Snackbar from '@mui/material/Snackbar';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Link as RouterLink } from 'react-router';
 
 import type { ApprovalItem } from '../api/types';
 import { Loading } from '../components/Loading';
 import { QueryError } from '../components/QueryError';
-import { useApprovals, useCaller, useDecideApproval } from '../hooks/queries';
+import { SettlementCard } from '../components/SettlementCard';
+import { useApprovals, useCaller, useDecideApproval, useSettlements } from '../hooks/queries';
 import { formatDateTime, formatRelative } from '../utils/format';
 
-/** The refunds that wait for an approver, for the callers the agent lists as approvers. */
+/**
+ * What waits for an approver, for the callers the agent lists as approvers: refunds to approve, and
+ * payments to settle.
+ */
 export function ApprovalsPage() {
   const caller = useCaller(true);
   const canApprove = caller.data?.canApprove ?? false;
   const approvals = useApprovals(canApprove);
+  const settlements = useSettlements(canApprove);
   const [notice, setNotice] = useState<string | null>(null);
 
   return (
@@ -39,25 +44,50 @@ export function ApprovalsPage() {
       {canApprove && (
         <>
           <Typography color="text.secondary">
-            These refunds are above the approval threshold. Each one waits for a decision until its
-            deadline, and then expires.
+            Your own refunds are not listed here; another approver has to decide and settle them.
           </Typography>
-          {approvals.isPending && <Loading label="Loading the waiting refunds…" />}
-          {approvals.isError && (
-            <QueryError error={approvals.error} onRetry={() => void approvals.refetch()} />
-          )}
-          {approvals.data?.length === 0 && (
-            <Alert severity="success">No refund is waiting for an approval.</Alert>
-          )}
-          {approvals.data && approvals.data.length > 0 && (
-            <Stack component="ul" spacing={2} sx={{ listStyle: 'none', m: 0, p: 0 }}>
-              {approvals.data.map((item) => (
-                <li key={item.runId}>
-                  <ApprovalCard item={item} onDecided={setNotice} />
-                </li>
-              ))}
-            </Stack>
-          )}
+          <Section
+            title="Waiting for approval"
+            description="These refunds are above the approval threshold. Each one waits for a decision until its deadline, and then expires."
+          >
+            {approvals.isPending && <Loading label="Loading the waiting refunds…" />}
+            {approvals.isError && (
+              <QueryError error={approvals.error} onRetry={() => void approvals.refetch()} />
+            )}
+            {approvals.data?.length === 0 && (
+              <Alert severity="success">No refund is waiting for an approval.</Alert>
+            )}
+            {approvals.data && approvals.data.length > 0 && (
+              <Stack component="ul" spacing={2} sx={{ listStyle: 'none', m: 0, p: 0 }}>
+                {approvals.data.map((item) => (
+                  <li key={item.runId}>
+                    <ApprovalCard item={item} onDecided={setNotice} />
+                  </li>
+                ))}
+              </Stack>
+            )}
+          </Section>
+          <Section
+            title="Unknown payments"
+            description="The agent sent these payments and never learned whether they were made. It does not pay again; each refund waits until somebody looks its charge up."
+          >
+            {settlements.isPending && <Loading label="Loading the unknown payments…" />}
+            {settlements.isError && (
+              <QueryError error={settlements.error} onRetry={() => void settlements.refetch()} />
+            )}
+            {settlements.data?.length === 0 && (
+              <Alert severity="success">No payment has an unknown outcome.</Alert>
+            )}
+            {settlements.data && settlements.data.length > 0 && (
+              <Stack component="ul" spacing={2} sx={{ listStyle: 'none', m: 0, p: 0 }}>
+                {settlements.data.map((item) => (
+                  <li key={item.runId}>
+                    <SettlementCard item={item} onSettled={setNotice} />
+                  </li>
+                ))}
+              </Stack>
+            )}
+          </Section>
         </>
       )}
       <Snackbar
@@ -66,6 +96,30 @@ export function ApprovalsPage() {
         onClose={() => setNotice(null)}
         message={notice}
       />
+    </Stack>
+  );
+}
+
+function Section({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: ReactNode;
+}) {
+  const titleId = useId();
+
+  return (
+    <Stack component="section" spacing={2} aria-labelledby={titleId}>
+      <Box>
+        <Typography id={titleId} variant="h2" component="h2" gutterBottom>
+          {title}
+        </Typography>
+        <Typography color="text.secondary">{description}</Typography>
+      </Box>
+      {children}
     </Stack>
   );
 }
@@ -99,7 +153,7 @@ function ApprovalCard({
   return (
     <Card component="article" aria-labelledby={titleId}>
       <CardContent>
-        <Typography id={titleId} variant="h2" component="h2" sx={{ overflowWrap: 'anywhere' }}>
+        <Typography id={titleId} variant="h3" component="h3" sx={{ overflowWrap: 'anywhere' }}>
           {item.text}
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>

@@ -16,6 +16,9 @@ export type {
   RefundStepResponse as RefundStep,
   RefundSummaryResponse as RefundSummary,
   RunStatus,
+  SettlementItemResponse as SettlementItem,
+  SettlementListResponse as SettlementList,
+  SettlePaymentRequest as PaymentSettlement,
   StepStatus,
 } from './generated/refundAgent';
 

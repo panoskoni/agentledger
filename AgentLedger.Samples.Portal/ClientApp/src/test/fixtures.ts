@@ -5,6 +5,7 @@ import type {
   RefundListItem,
   RefundRun,
   RefundSummary,
+  SettlementItem,
 } from '../api/types';
 
 export const aliceClaims: Claim[] = [
@@ -112,4 +113,16 @@ export const approval: ApprovalItem = {
   createdAt: waitingRefund.createdAt,
   request: 'Refund 450 EUR for order-1003.',
   waitUntil: '2026-12-04T10:00:00Z',
+};
+
+const unknownRunId = '0193a1b2-0000-7000-8000-000000000004';
+
+export const unknownPayment: SettlementItem = {
+  runId: unknownRunId,
+  text: 'Please refund 80 EUR for order-1004, the lamp never arrived.',
+  requestedBy: 'Alice Smith',
+  createdAt: '2026-12-03T11:00:00Z',
+  approvedRequest: null,
+  idempotencyKey: `${unknownRunId}:pay-refund`,
+  unknownSince: '2026-12-03T11:00:10Z',
 };
