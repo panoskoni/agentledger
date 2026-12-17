@@ -35,6 +35,11 @@ const examples = [
     hint: 'Needs an approval',
     text: 'Please refund 450 EUR for order-1003, the jacket does not fit.',
   },
+  {
+    label: 'order-1004 · 80 EUR',
+    hint: 'The payment stays unknown',
+    text: 'Please refund 80 EUR for order-1004, the lamp never arrived.',
+  },
 ];
 
 /** The refunds of the signed-in user and the form to file a new one. */

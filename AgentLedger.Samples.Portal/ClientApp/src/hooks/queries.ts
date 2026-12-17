@@ -18,6 +18,12 @@ import { confirmSession } from './session';
 /** How often the details page asks again while a run is still moving. */
 export const pollIntervalMs = 2000;
 
+/**
+ * How often it asks while the outcome of the payment is unknown. Such a refund has no deadline and
+ * waits for a person who looks the charge up, so a page left open asks rarely.
+ */
+export const unknownOutcomePollIntervalMs = 30_000;
+
 const queryKeys = {
   caller: ['caller'] as const,
   summary: ['summary'] as const,
@@ -28,7 +34,8 @@ const queryKeys = {
 };
 
 /**
- * Polls a run while it runs or waits; a finished run does not change any more. A failed poll
+ * Polls a run while it runs or waits, and slowly while its payment is unknown; a finished run does
+ * not change any more. A failed poll
  * stops the polling, since the data of the last success would keep it going for ever; a refetch
  * that succeeds again starts it anew.
  */
@@ -38,6 +45,10 @@ function refetchWhileActive(query: Query<RefundRun>): number | false {
   }
 
   const run = query.state.data;
+  if (run?.status === 'OutcomeUnknown') {
+    return unknownOutcomePollIntervalMs;
+  }
+
   return run && isActive(run.status) ? pollIntervalMs : false;
 }
 

@@ -126,3 +126,11 @@ export const unknownPayment: SettlementItem = {
   idempotencyKey: `${unknownRunId}:pay-refund`,
   unknownSince: '2026-12-03T11:00:10Z',
 };
+
+export function unknownRun(runId: string): RefundRun {
+  return {
+    ...runningRun(runId),
+    status: 'OutcomeUnknown',
+    error: 'AgentLedger.Common.Exceptions.ToolOutcomeUnknownException',
+  };
+}
