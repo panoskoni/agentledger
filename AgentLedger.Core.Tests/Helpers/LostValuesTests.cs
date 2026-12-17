@@ -35,7 +35,12 @@ public class LostValuesTests
         { "tuple in a dictionary", new Dictionary<string, (int Count, string Name)> { ["first"] = (1, "shirt") }, "$.first.Item1" },
         { "field in a loose member", new OrderWithALooseMember(new OrderWithAField { OrderId = "order-7" }), "$.Details.OrderId" },
         { "derived type in a member", new OrderWithAPayment(new CardPayment(25, "4242")), "$.Payment.*" },
-        { "derived type in a list", new List<Payment> { new(10), new CardPayment(25, "4242") }, "$[1].*" }
+        { "derived type in a list", new List<Payment> { new(10), new CardPayment(25, "4242") }, "$[1].*" },
+        { "internal property", new OrderWithAnInternalProperty { OrderId = "order-7" }, "$.OrderId" },
+        { "member of a list type", new OrderLines { "shirt" }.For("order-7"), "OrderLines.OrderId" },
+        { "member of a list type behind an interface", new OrderWithASequence(new OrderLines { "shirt" }.For("order-7")), "OrderLines.OrderId" },
+        { "member of a list type in a list", new List<OrderLines> { new(), new OrderLines { "shirt" }.For("order-7") }, "OrderLines.OrderId" },
+        { "field of a dictionary type", new OrderPrices { ["shirt"] = 25 }.In("EUR"), "OrderPrices.Currency" }
     };
 
     // Each of these values is written differently after a round trip, or looks at first as if it lost
@@ -67,6 +72,10 @@ public class LostValuesTests
         { "nullable and empty members", new OrderWithParametersLeftOutWhenEmpty(null, 0) },
         { "chat message", new ChatMessage(ChatRole.User, "Refund order-7?") { AuthorName = "alice", AdditionalProperties = new() { ["priority"] = 1 } } },
         { "exact numbers", new[] { double.MaxValue, 0.1, -0.0 } },
+        { "collection types whose members hold nothing", new List<object> { new OrderLines { "shirt" }, new OrderPrices { ["shirt"] = 25 } } },
+        { "ignored member of a list type", new OrderLines { "shirt" }.Cached(7) },
+        { "ignored internal property", new OrderWithAnInternalProperty { Cache = 7 } },
+        { "capacity of a list", new List<string>(100) { "shirt" } },
         { "text", "order-7" }
     };
 
@@ -218,6 +227,47 @@ public class LostValuesTests
     private sealed class OrderWithAField
     {
         public string? OrderId;
+    }
+
+    private sealed class OrderWithAnInternalProperty
+    {
+        internal string? OrderId { get; init; }
+
+        [JsonIgnore]
+        internal int Cache { get; init; }
+    }
+
+    private sealed class OrderLines : List<string>
+    {
+        public string? OrderId { get; set; }
+
+        [JsonIgnore]
+        public int Cache { get; set; }
+
+        public string Title => $"{Count} lines";
+
+        public OrderLines For(string orderId)
+        {
+            OrderId = orderId;
+            return this;
+        }
+
+        public OrderLines Cached(int value)
+        {
+            Cache = value;
+            return this;
+        }
+    }
+
+    private sealed class OrderPrices : Dictionary<string, decimal>
+    {
+        public string? Currency;
+
+        public OrderPrices In(string currency)
+        {
+            Currency = currency;
+            return this;
+        }
     }
 
     private sealed class OrderWithAPrivateSetter

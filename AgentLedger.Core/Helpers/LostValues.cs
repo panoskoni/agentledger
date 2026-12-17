@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -7,16 +8,23 @@ using System.Text.Json.Serialization.Metadata;
 namespace AgentLedger.Core.Helpers;
 
 /// <summary>
-/// Finds what a value loses on its way through JSON without an error: the parts of a value tuple and
-/// public fields, which are never written, and members that are written and not read back, such as a
-/// property with a private setter or a collection without one.
+/// Finds what a value loses on its way through JSON without an error: the parts of a value tuple,
+/// public fields, internal properties and the members that a collection type adds to its items, which
+/// are never written, and members that are written and not read back, such as a property with a private
+/// setter or a collection without one.
 /// </summary>
 internal static class LostValues
 {
     // Stands in a path for the members of a derived type that the declared type does not know.
     private const string MembersOfADerivedType = "*";
 
+    // The members that the collections of the value being written add to their items. Writing is
+    // synchronous, so the thread tells one comparison from another.
+    [ThreadStatic]
+    private static List<CollectionMember>? s_collectionMembers;
+
     private static readonly ConcurrentDictionary<Type, string?> s_unwrittenFields = new();
+    private static readonly ConcurrentDictionary<Type, MemberInfo[]> s_membersOfCollections = new();
     private static readonly JsonSerializerOptions s_everyMember = CreateOptionsWithEveryMember();
 
     /// <summary>
@@ -37,10 +45,12 @@ internal static class LostValues
     public static string? Find<T>(T given, string json, T readBack)
     {
         using var stored = JsonDocument.Parse(json);
-        using var after = JsonSerializer.SerializeToDocument(readBack, s_everyMember);
-        using var before = JsonSerializer.SerializeToDocument(given, s_everyMember);
+        var (after, membersAfter) = Write(readBack);
+        using var documentAfter = after;
+        var (before, membersBefore) = Write(given);
+        using var documentBefore = before;
 
-        return Find(stored.RootElement, after.RootElement, before.RootElement, "$");
+        return Find(stored.RootElement, after.RootElement, before.RootElement, "$") ?? FindInCollections(membersAfter, membersBefore);
     }
 
     /// <summary>
@@ -108,6 +118,28 @@ internal static class LostValues
         }
 
         return members;
+    }
+
+    private static (JsonDocument Document, List<CollectionMember> CollectionMembers) Write<T>(T value)
+    {
+        var members = s_collectionMembers = [];
+        try
+        {
+            return (JsonSerializer.SerializeToDocument(value, s_everyMember), members);
+        }
+        finally
+        {
+            s_collectionMembers = null;
+        }
+    }
+
+    // Both values are written in the same order, and only members that hold something are in the lists,
+    // so the first difference is a loss.
+    private static string? FindInCollections(List<CollectionMember> after, List<CollectionMember> before)
+    {
+        var same = after.Zip(before).TakeWhile(pair => pair.First == pair.Second).Count();
+
+        return before.Concat(after.Skip(before.Count)).Skip(same).FirstOrDefault()?.Name;
     }
 
     private static JsonElement? Member(OrderedDictionary<string, JsonElement> members, string name)
@@ -181,6 +213,14 @@ internal static class LostValues
 
     private static void ShowWhatIsLost(JsonTypeInfo typeInfo)
     {
+        if (typeInfo.Kind is JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary)
+        {
+            // JSON writes only the items. The callback gets the collection itself, also when it is
+            // declared as an interface.
+            typeInfo.OnSerializing = AddMembersOfCollection;
+            return;
+        }
+
         if (typeInfo.Kind is not JsonTypeInfoKind.Object)
         {
             return;
@@ -192,6 +232,16 @@ internal static class LostValues
             typeInfo.Properties.Remove(property);
         }
 
+        foreach (var property in typeInfo.Type.GetProperties(BindingFlags.Instance | BindingFlags.NonPublic).Where(IsInternalState))
+        {
+            if (typeInfo.Properties.All(member => member.Name != property.Name))
+            {
+                var member = typeInfo.CreateJsonPropertyInfo(property.PropertyType, property.Name);
+                member.Get = property.GetValue;
+                typeInfo.Properties.Add(member);
+            }
+        }
+
         // JSON writes a value by the type it is declared as, unless that type names its derived types.
         if (typeInfo.Type is { IsSealed: false, IsValueType: false })
         {
@@ -200,6 +250,51 @@ internal static class LostValues
             members.ShouldSerialize = (_, beyond) => beyond is not null;
             typeInfo.Properties.Add(members);
         }
+    }
+
+    // A private property is the business of its type, which may fill it again at any time. An internal
+    // one is set by the code around the type, such as the caller that gives the input.
+    private static bool IsInternalState(PropertyInfo property)
+    {
+        return property.GetMethod is { IsAssembly: true } or { IsFamilyOrAssembly: true } && IsState(property);
+    }
+
+    private static bool IsState(PropertyInfo property)
+    {
+        return property is { GetMethod: not null, SetMethod: not null }
+            && property.GetIndexParameters().Length == 0
+            && !IsIgnored(property);
+    }
+
+    private static bool IsIgnored(MemberInfo member)
+    {
+        return member.GetCustomAttribute<JsonIgnoreAttribute>() is { Condition: JsonIgnoreCondition.Always };
+    }
+
+    private static void AddMembersOfCollection(object collection)
+    {
+        foreach (var member in s_membersOfCollections.GetOrAdd(collection.GetType(), FindMembersOfCollection))
+        {
+            var (type, value) = member is PropertyInfo property
+                ? (property.PropertyType, property.GetValue(collection))
+                : (((FieldInfo)member).FieldType, ((FieldInfo)member).GetValue(collection));
+
+            if (value is not null && !(type.IsValueType && value.Equals(RuntimeHelpers.GetUninitializedObject(type))))
+            {
+                s_collectionMembers?.Add(new CollectionMember($"{collection.GetType().Name}.{member.Name}", JsonSerializer.Serialize(value, type, s_everyMember)));
+            }
+        }
+    }
+
+    // What the collections of .NET have themselves, such as a capacity, says nothing about the value.
+    private static MemberInfo[] FindMembersOfCollection(Type type)
+    {
+        const BindingFlags everyMember = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        var properties = type.GetProperties(everyMember).Where(property => property.GetMethod is { IsPublic: true } ? IsState(property) : IsInternalState(property));
+        var fields = type.GetFields(everyMember).Where(field => field is { IsPublic: true, IsInitOnly: false } && !IsIgnored(field));
+
+        return [.. properties.Concat<MemberInfo>(fields).Where(member => member.DeclaringType?.Namespace?.Split('.')[0] is not "System")];
     }
 
     private static string[]? MembersBeyond(JsonTypeInfo declared, Type actual)
@@ -213,4 +308,7 @@ internal static class LostValues
 
         return members.Length > 0 ? members : null;
     }
+
+    // A member that a collection type adds to its items, such as the customer of a list of lines.
+    private sealed record CollectionMember(string Name, string Json);
 }

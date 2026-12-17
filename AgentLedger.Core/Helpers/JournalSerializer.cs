@@ -125,7 +125,7 @@ internal static class JournalSerializer
             ? readBack
             : throw new AgentLedgerException(
                 ErrorCodes.StepResultUnreadable,
-                $"The JSON of {description} loses a value of {typeof(T).Name} at {lost}: it is not written, or it is not read back as it was. JSON leaves out the parts of a value tuple, public fields and the members of a derived type, and does not set a property without a public setter or constructor parameter. Change the type, or mark a member that does not matter with [JsonIgnore].");
+                $"The JSON of {description} loses a value of {typeof(T).Name} at {lost}: it is not written, or it is not read back as it was. JSON leaves out the parts of a value tuple, public fields, internal properties, the members of a derived type and those that a collection type adds to its items, and does not set a property without a public setter or constructor parameter. Change the type, or mark a member that does not matter with [JsonIgnore].");
     }
 
     /// <summary>
