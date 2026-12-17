@@ -7,6 +7,7 @@ using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Tools;
 using AgentLedger.CommonTests.Workflows;
 using AgentLedger.Core.Diagnostics;
+using AgentLedger.Core.Helpers;
 using AgentLedger.Core.Options;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
@@ -477,7 +478,7 @@ public sealed class RunTelemetryTests : IDisposable
         var lease = (await _journal.TryClaimRunAsync(workflow.LastRunId, RequestOf("this-host"), TestToken)).ShouldNotBeNull();
 
         // Act
-        await _sut.ResumeClaimedAsync(lease, TestToken);
+        await _sut.ResumeClaimedAsync(lease, HostMoment.Now(_timeProvider), TestToken);
 
         // Assert
         var runSpan = _spans.SpansOfRun(workflow.LastRunId).Single(span => span.ParentSpanId == default);

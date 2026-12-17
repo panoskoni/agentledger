@@ -17,8 +17,8 @@ namespace AgentLedger.Core.Services;
 /// every new step is appended once it finishes.
 /// </summary>
 /// <remarks>
-/// - The context holds the token of the run: once it is cancelled the host is stopping, and no new
-///   step starts.
+/// - The context holds the token of the run and the keeper of its lease: once the host is stopping
+///   or the lease ended, no new step starts.
 /// - A call to a tool that is not safe to retry is appended as a started step before the call, and
 ///   its outcome replaces that record afterwards, so a resumed run never makes such a call twice.
 /// </remarks>
@@ -31,6 +31,7 @@ internal sealed class WorkflowContext(
     ILogger logger,
     RunTelemetry telemetry,
     long fencingToken,
+    LeaseKeeper keeper,
     CancellationToken runCancellationToken) : IWorkflowContext
 {
     private const string ReservedPrefix = "agentledger:";
@@ -389,7 +390,7 @@ internal sealed class WorkflowContext(
 
             return await run(new StepSlot(sequence, stepName, recorded));
         }
-        catch (Exception exception) when (exception is AgentLedgerException || (exception is OperationCanceledException && runCancellationToken.IsCancellationRequested))
+        catch (Exception exception) when (exception is AgentLedgerException || (exception is OperationCanceledException && IsCutOff()))
         {
             // A step that failed throws StepFailedException, which the workflow may handle; these
             // say nothing about the step, so the workflow cannot decide anything with them.
@@ -413,9 +414,9 @@ internal sealed class WorkflowContext(
         StepKind kind,
         CancellationToken cancellationToken)
     {
-        // A host that is stopping starts no new step, also when the action would ignore its token.
-        // Recorded steps are still replayed, because a replay runs nothing.
-        runCancellationToken.ThrowIfCancellationRequested();
+        // Checked here, because the action could ignore its token. Recorded steps are still
+        // replayed, because a replay runs nothing.
+        ThrowIfCutOff();
 
         return TrackStepAsync(slot, kind, () => ExecuteUntrackedAsync(slot, action, budget, shouldRetry, jsonOptions, cancellationToken));
     }
@@ -486,13 +487,14 @@ internal sealed class WorkflowContext(
             resultJson = JournalSerializer.Serialize(result, jsonOptions);
             result = JournalSerializer.Deserialize<TResult>(resultJson, $"step '{slot.Name}' of run {RunId}", jsonOptions);
         }
-        catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsCutOff())
         {
             // The host is stopping, and an error during a shutdown is often caused by the shutdown
-            // itself: a closed socket, a disposed client. It says nothing about the step, so the
-            // step is not recorded and runs again on resume.
+            // itself: a closed socket, a disposed client. The same holds for a machine that was
+            // suspended past the end of its lease. It says nothing about the step, so the step is
+            // not recorded and runs again on resume.
             throw new OperationCanceledException(
-                $"The host stopped while step '{slot.Name}' of run {RunId} ran; the step runs again on resume.",
+                $"The host stopped, or its lease on the run ended, while step '{slot.Name}' of run {RunId} ran; the step runs again on resume.",
                 exception,
                 runCancellationToken);
         }
@@ -534,7 +536,7 @@ internal sealed class WorkflowContext(
                 return Replay<TOutput>(recorded);
         }
 
-        runCancellationToken.ThrowIfCancellationRequested();
+        ThrowIfCutOff();
 
         return await TrackStepAsync(slot, StepKind.ToolCall(tool), () => CallUnsafeToolOnceAsync(slot, tool, input, call, cancellationToken));
     }
@@ -563,12 +565,12 @@ internal sealed class WorkflowContext(
             await CompleteAsync<TOutput>(slot, StepStatus.Failed, resultJson: null, error, startedAt);
             throw new StepFailedException(slot.Name, error, exception);
         }
-        catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsCutOff())
         {
-            // The host stopped in the middle of the call. The started record stays, so the resume
-            // settles the outcome instead of calling the tool again.
+            // The host stopped, or its lease ended, in the middle of the call. The started record
+            // stays, so the resume settles the outcome instead of calling the tool again.
             throw new OperationCanceledException(
-                $"The host stopped while step '{slot.Name}' of run {RunId} called its tool; the resume settles the outcome without calling the tool again.",
+                $"The host stopped, or its lease on the run ended, while step '{slot.Name}' of run {RunId} called its tool; the resume settles the outcome without calling the tool again.",
                 exception,
                 runCancellationToken);
         }
@@ -597,7 +599,7 @@ internal sealed class WorkflowContext(
             return await StopWithUnknownOutcomeAsync<TOutput>(slot, callError, startedAt, callException);
         }
 
-        runCancellationToken.ThrowIfCancellationRequested();
+        ThrowIfCutOff();
 
         ToolCheck<TOutput>? check;
 
@@ -609,11 +611,11 @@ internal sealed class WorkflowContext(
             var pipeline = RetryPipelines.Create(tool.Policy.CheckBudget, timeProvider, _ => true, logger, $"the check of step '{slot.Name}' of run {RunId}");
             check = await pipeline.ExecuteAsync(async token => await WaitForCallAsync(checkableTool.CheckAsync(input, call, token), token), runCancellationToken);
         }
-        catch (Exception exception) when (runCancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsCutOff())
         {
             // The started record stays, so the resume checks again.
             throw new OperationCanceledException(
-                $"The host stopped while step '{slot.Name}' of run {RunId} was checked; the resume checks again.",
+                $"The host stopped, or its lease on the run ended, while step '{slot.Name}' of run {RunId} was checked; the resume checks again.",
                 exception,
                 runCancellationToken);
         }
@@ -713,7 +715,7 @@ internal sealed class WorkflowContext(
     // person decides; the deadline is recorded now, so it does not move on a resume.
     private async Task<ApprovalDecision> StartWaitingAsync(StepSlot slot, string request, TimeSpan expiresAfter)
     {
-        runCancellationToken.ThrowIfCancellationRequested();
+        ThrowIfCutOff();
 
         var now = timeProvider.GetUtcNow();
         var waiting = new StepRecord
@@ -729,6 +731,20 @@ internal sealed class WorkflowContext(
         await JournalWriter.WriteAsync(() => journal.AppendStepAsync(waiting, fencingToken, CancellationToken.None), $"the approval '{slot.Name}' of run {RunId}");
 
         throw Suspend(slot.Name, now + expiresAfter);
+    }
+
+    // Whether this host may no longer work on the run: it is stopping, or its lease ended. The lease
+    // is judged by the clock as well, because after a pause of the process an error can arrive before
+    // the token is cancelled.
+    private bool IsCutOff()
+    {
+        return runCancellationToken.IsCancellationRequested || keeper.HasEnded();
+    }
+
+    private void ThrowIfCutOff()
+    {
+        runCancellationToken.ThrowIfCancellationRequested();
+        keeper.ThrowIfEnded();
     }
 
     // Runs a check that comes before the step takes a position. A mistake it finds in a tool or a

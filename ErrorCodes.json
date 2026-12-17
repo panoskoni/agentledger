@@ -104,7 +104,7 @@
     {
       "code": "AGLS0301-01",
       "name": "LeaseLost",
-      "description": "The lease of this host on the run was taken over by another host, usually because this host did not renew it in time. This host may no longer write to the run, and the other host continues it."
+      "description": "The lease of this host on the run ended: it expired because the store did not renew it in time, or another host took it over. This host stopped working on the run and may no longer write to it once another host claimed it. The run stays running, and the next host that claims it continues it."
     }
   ]
 }

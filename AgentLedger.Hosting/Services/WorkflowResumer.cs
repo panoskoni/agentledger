@@ -1,5 +1,6 @@
 using AgentLedger.Common.Abstractions;
 using AgentLedger.Common.Models;
+using AgentLedger.Core.Helpers;
 using AgentLedger.Core.Services;
 using AgentLedger.Hosting.Options;
 using Microsoft.Extensions.Hosting;
@@ -43,12 +44,16 @@ internal sealed class WorkflowResumer(
                     // which gives it back at once when the host is stopping. A claim that the
                     // database holds past the shutdown timeout of the host leaves its leases to
                     // expire, as after a crash.
+                    //
+                    // The moment before the claim goes with each lease, because the lease counts
+                    // from there: a claim that the database answers late leaves less of it.
+                    var askedAt = HostMoment.Now(timeProvider);
                     var leases = await journal.ClaimRunsAsync(runner.LeaseRequest, timeProvider.GetUtcNow(), freeSlots, CancellationToken.None);
                     foreach (var lease in leases)
                     {
                         // Never waits: the claim took at most as many runs as there are free slots.
                         await slots.WaitAsync(CancellationToken.None);
-                        resumes.Add(ResumeAsync(lease, slots, stoppingToken));
+                        resumes.Add(ResumeAsync(lease, askedAt, slots, stoppingToken));
                     }
                 }
 
@@ -79,11 +84,11 @@ internal sealed class WorkflowResumer(
         await Task.WhenAll(resumes);
     }
 
-    private async Task ResumeAsync(RunLease lease, SemaphoreSlim slots, CancellationToken stoppingToken)
+    private async Task ResumeAsync(RunLease lease, HostMoment askedAt, SemaphoreSlim slots, CancellationToken stoppingToken)
     {
         try
         {
-            await runner.ResumeClaimedAsync(lease, stoppingToken);
+            await runner.ResumeClaimedAsync(lease, askedAt, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

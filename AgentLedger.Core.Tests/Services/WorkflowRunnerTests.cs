@@ -6,6 +6,7 @@ using AgentLedger.Common.Models;
 using AgentLedger.CommonTests.Fakes;
 using AgentLedger.CommonTests.Tools;
 using AgentLedger.CommonTests.Workflows;
+using AgentLedger.Core.Helpers;
 using AgentLedger.Core.Options;
 using AgentLedger.Core.Services;
 using AgentLedger.Core.Stores;
@@ -462,6 +463,172 @@ public class WorkflowRunnerTests
         // Assert
         exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+    }
+
+    // A renewal that hangs says nothing, so the runner must look at its clock and not wait for the
+    // answer: the lease ends, another host may take the run, and the step must not go on next to it.
+    [Fact]
+    public async Task StartAsync_WhenARenewalHangs_ShouldStopTheStepWhenTheLeaseExpires()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.HangRenewals();
+        var stepEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runId = Guid.Empty;
+        DateTimeOffset? stoppedAt = null;
+        var workflow = new DelegateWorkflow<int, int>("long-step", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync("wait-for-the-model", async stepToken =>
+            {
+                await using var registration = stepToken.Register(() => stoppedAt = _timeProvider.GetUtcNow());
+                stepEntered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, stepToken);
+                return 1;
+            }, token);
+        });
+        _catalog.Add(workflow);
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        await stepEntered.Task;
+
+        // Act
+        await AdvanceUntilAsync(start);
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => start);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+
+        // The clock moves a second at a time and the runner needs a moment to follow, so a loaded
+        // machine may be a few seconds late; LeaseKeeperTests checks the exact moment.
+        stoppedAt.ShouldNotBeNull().ShouldBeInRange(s_startTime + s_leaseDuration, s_startTime + (s_leaseDuration * 2));
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    // A store that answers the start of a run late has used up most of the lease already. The first
+    // renewal must come at once, not a whole heartbeat later, when the lease would be over.
+    [Fact]
+    public async Task StartAsync_WhenTheStoreAnswersLate_ShouldRenewBeforeTheLeaseExpires()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.AfterNextCreation(() => _timeProvider.Advance(TimeSpan.FromSeconds(25)));
+        var release = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workflow = new DelegateWorkflow<int, int>("long-step", (context, _, token) => context.StepAsync("wait-for-the-model", _ => release.Task, token));
+        _catalog.Add(workflow);
+
+        // Act
+        var start = CreateRunner(journal).StartAsync(workflow, 1, TestToken);
+        var renewed = await journal.FirstRenewal.WaitAsync(TimeSpan.FromSeconds(10), TestToken);
+        release.SetResult(1);
+        var runId = await start;
+
+        // Assert
+        renewed.ShouldNotBeNull();
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Completed);
+    }
+
+    // A store that took longer than the whole lease to answer leaves no lease at all: another host
+    // may have claimed the run already, so nothing of it may execute here.
+    [Fact]
+    public async Task StartAsync_WhenTheStoreAnswersAfterTheLease_ShouldNotExecuteTheWorkflow()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.AfterNextCreation(() => _timeProvider.Advance(s_leaseDuration));
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner(journal).StartAsync(workflow, StepCount, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+    }
+
+    // A lease can end between two steps, where no step is cut off. A workflow that looks at its token
+    // there, or returns right after a pause of the host, hands back a part of the work; nobody claimed
+    // the run yet, so the fencing token alone would let that be stored as the result for good.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartAsync_WhenTheLeaseEndsBetweenSteps_ShouldKeepTheRunRunningForTheNextHost(bool workflowWaitsForItsToken)
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.FailRenewals();
+        var runId = Guid.Empty;
+        var paused = false;
+        var workflow = new DelegateWorkflow<int, int>("batch", async (context, count, token) =>
+        {
+            runId = context.RunId;
+            for (var index = 0; index < count; index++)
+            {
+                var item = index;
+                await context.StepAsync($"item-{item}", _ =>
+                {
+                    _counter.Increment(item);
+                    return Task.CompletedTask;
+                }, token);
+
+                if (!paused)
+                {
+                    paused = true;
+                    _timeProvider.Advance(s_leaseDuration);
+                    if (workflowWaitsForItsToken)
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, token).WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    }
+
+                    return index + 1;
+                }
+            }
+
+            return count;
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner(journal).StartAsync(workflow, 3, TestToken));
+        var afterTheEnd = (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull();
+        var run = await CreateRunner().ResumeAsync(runId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        afterTheEnd.Status.ShouldBe(RunStatus.Running);
+        run.Status.ShouldBe(RunStatus.Completed);
+        run.OutputJson.ShouldBe("3");
+        Enumerable.Range(0, 3).Select(_counter.CountOf).ShouldAllBe(count => count == 1);
+    }
+
+    // A host that was suspended wakes up with broken connections, and the error of a call arrives
+    // before any timer noticed that the lease is over. The error says nothing about the step, so it
+    // must not fail the run for good.
+    [Fact]
+    public async Task StartAsync_WhenAStepFailsAfterTheHostWasSuspended_ShouldThrowLeaseLostWithoutRecordingTheStep()
+    {
+        // Arrange
+        var runId = Guid.Empty;
+        var workflow = new DelegateWorkflow<int, int>("suspended", async (context, _, token) =>
+        {
+            runId = context.RunId;
+            return await context.StepAsync<int>("call-tool", _ =>
+            {
+                // Moves the time without firing a timer.
+                _timeProvider.AdjustTime(s_startTime.AddHours(8));
+                throw new IOException("The connection was reset.");
+            }, token);
+        });
+        _catalog.Add(workflow);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => CreateRunner().StartAsync(workflow, 1, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldBeEmpty();
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
     }
 
     // A heartbeat longer than half the lease loses the lease to a single late or failed renewal, so
@@ -971,6 +1138,33 @@ public class WorkflowRunnerTests
 
     #endregion
 
+    #region ResumeClaimedAsync
+
+    // A resumer whose claim the store answered after the lease was over holds nothing: another host
+    // may have claimed the run again, so nothing of it may execute here.
+    [Fact]
+    public async Task ResumeClaimedAsync_WhenTheClaimAnsweredAfterTheLease_ShouldExecuteNothing()
+    {
+        // Arrange
+        var workflow = new CountingWorkflow(_counter, CrashPlan.Never);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.EnqueueAsync(workflow, StepCount, TestToken);
+        var askedAt = HostMoment.Now(_timeProvider);
+        var lease = (await _journal.TryClaimRunAsync(runId, RequestOf("this-host"), TestToken)).ShouldNotBeNull();
+        _timeProvider.Advance(s_leaseDuration);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => sut.ResumeClaimedAsync(lease, askedAt, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        workflow.LastRunId.ShouldBe(Guid.Empty);
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.Running);
+    }
+
+    #endregion
+
     #region DecideAsync
 
     // An approval lets the run go on from where it waited: the lookup does not run again, and the
@@ -1308,6 +1502,20 @@ public class WorkflowRunnerTests
     {
         _storeClock.Advance(TimeSpan.FromMinutes(5));
         (await _journal.TryClaimRunAsync(runId, RequestOf("another-host"), TestToken)).ShouldNotBeNull();
+    }
+
+    // Moves the clock a second at a time until the task ends, with a pause in real time after each
+    // step, so the runner sets its next timer before the clock goes on. It gives up after ten
+    // minutes on the fake clock, so a regression fails the test instead of hanging it.
+    private async Task AdvanceUntilAsync(Task task)
+    {
+        for (var second = 0; second < 600 && !task.IsCompleted; second++)
+        {
+            _timeProvider.Advance(TimeSpan.FromSeconds(1));
+            await Task.WhenAny(task, Task.Delay(TimeSpan.FromMilliseconds(15), TestToken));
+        }
+
+        task.IsCompleted.ShouldBeTrue("The run did not stop.");
     }
 
     private WorkflowRunner CreateRunner(IJournalStore? journal = null)

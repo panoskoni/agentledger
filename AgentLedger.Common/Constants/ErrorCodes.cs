@@ -121,8 +121,8 @@ public static class ErrorCodes
     public const string JournalWriteFailed = "AGLS0201-01";
 
     /// <summary>
-    /// The lease of this host on the run was taken over by another host, so this host may no longer
-    /// write to the run; the other host continues it.
+    /// The lease of this host on the run ended: it expired without a renewal, or another host took it
+    /// over. This host stopped working on the run, which stays running for the next host.
     /// </summary>
     public const string LeaseLost = "AGLS0301-01";
 }

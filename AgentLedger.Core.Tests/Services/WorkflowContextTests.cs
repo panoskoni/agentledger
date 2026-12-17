@@ -960,6 +960,44 @@ public class WorkflowContextTests
         exception.ErrorCode.ShouldBe(ErrorCodes.ToolCheckMissing);
     }
 
+    // The lease can end in the middle of a payment, while the store does not answer. The call must be
+    // let go then, and the next host must find the charge by the check instead of paying again.
+    [Fact]
+    public async Task CallToolAsync_WhenTheLeaseExpiresDuringTheCall_ShouldBeCheckedByTheNextHostAndNotCalledAgain()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+        journal.HangRenewals();
+        var host = new WorkflowRunner(journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+
+        // A timeout far beyond the lease, so only the end of the lease can end the call.
+        var policy = ToolPolicy.Checkable with { Budget = RetryBudget.SingleAttempt with { AttemptTimeout = TimeSpan.FromHours(1) } };
+        var tool = new FakePaymentTool(policy) { Failure = PaymentFailure.HangAfterCharging };
+        var workflow = CreatePaymentWorkflow(tool);
+        var start = host.StartAsync(workflow, s_payment, TestToken);
+        await tool.Called;
+
+        // Act
+        // Up to half an hour on the fake clock, with a pause in real time after each step, so the
+        // runner sets its next timer before the clock goes on.
+        for (var step = 0; step < 360 && !start.IsCompleted; step++)
+        {
+            _timeProvider.Advance(TimeSpan.FromSeconds(5));
+            await Task.WhenAny(start, Task.Delay(TimeSpan.FromMilliseconds(15), TestToken));
+        }
+
+        start.IsCompleted.ShouldBeTrue("The call was not let go.");
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => start);
+        var run = await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        run.Status.ShouldBe(RunStatus.Completed);
+        tool.Calls.ShouldHaveSingleItem();
+        tool.Charges.ShouldHaveSingleItem();
+        tool.Checks.ShouldHaveSingleItem();
+    }
+
     // A tool or a chat client that breaks the rules is a mistake in the code, which a deployment
     // fixes. A workflow that catches everything must not complete the run with a fallback first.
     [Theory]

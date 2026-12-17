@@ -40,7 +40,7 @@ public class WorkflowRunner : IWorkflowRunner
 
     /// <param name="journal">The store of the runs.</param>
     /// <param name="catalog">Finds the workflow of a stored run.</param>
-    /// <param name="timeProvider">The clock of the steps and the leases.</param>
+    /// <param name="timeProvider">The clock of the steps, and of the moment this runner stops when a lease ends; the store judges the leases by its own.</param>
     /// <param name="logger">Optional: a host that registers no logging gets a runner that logs nothing.</param>
     /// <param name="options">Optional: the lease settings; <c>null</c> for the defaults.</param>
     /// <param name="meterFactory">Optional: the meter factory of the host, which owns the meter of the metrics; <c>null</c> for a meter of the process.</param>
@@ -59,8 +59,8 @@ public class WorkflowRunner : IWorkflowRunner
         _options = options ?? new WorkflowRunnerOptions();
         _telemetry = new RunTelemetry(meterFactory);
 
-        // At most half the lease, so after one renewal that fails, the next one comes no later than
-        // about when the lease expires; the default of a third leaves a margin before it.
+        // At most half the lease, so after one renewal that fails there is time for more attempts
+        // before the lease ends; the default of a third leaves a margin.
         if (_options.HeartbeatInterval <= TimeSpan.Zero || _options.HeartbeatInterval > _options.LeaseDuration / 2)
         {
             throw new ArgumentOutOfRangeException(
@@ -119,6 +119,7 @@ public class WorkflowRunner : IWorkflowRunner
         {
             await TrackExecutionAsync(activity, run.WorkflowName, async () =>
             {
+                var askedAt = HostMoment.Now(_timeProvider);
                 var lease = await _journal.CreateRunAsync(run, LeaseRequest, cancellationToken) switch
                 {
                     RunCreation.Created { Lease: { } granted } => granted,
@@ -129,7 +130,8 @@ public class WorkflowRunner : IWorkflowRunner
 
                 return await RunUnderLeaseAsync(
                     lease,
-                    token => ExecuteAsync(workflow, run, input, recordedSteps: [], lease.FencingToken, activity, token),
+                    askedAt,
+                    (keeper, token) => ExecuteAsync(workflow, run, input, recordedSteps: [], lease.FencingToken, keeper, activity, token),
                     cancellationToken);
             });
         }
@@ -158,12 +160,13 @@ public class WorkflowRunner : IWorkflowRunner
                 return run;
             }
 
+            var askedAt = HostMoment.Now(_timeProvider);
             var lease = await _journal.TryClaimRunAsync(runId, LeaseRequest, cancellationToken)
                 ?? throw new AgentLedgerException(
                     ErrorCodes.RunAlreadyActive,
                     $"Run {runId} is executing under the lease of another host; it can be resumed once that lease ends.");
 
-            return await ResumeUnderLeaseAsync(lease, RunTelemetry.TriggerCaller, cancellationToken);
+            return await ResumeUnderLeaseAsync(lease, askedAt, RunTelemetry.TriggerCaller, cancellationToken);
         }
         finally
         {
@@ -191,12 +194,13 @@ public class WorkflowRunner : IWorkflowRunner
 
             // The decision is written under a lease, so it can never meet a resumer that expires
             // the run at the same moment.
+            var askedAt = HostMoment.Now(_timeProvider);
             var lease = await _journal.TryClaimRunAsync(runId, LeaseRequest, cancellationToken)
                 ?? throw new AgentLedgerException(
                     ErrorCodes.RunAlreadyActive,
                     $"Run {runId} is held by another caller or host; the decision can be sent again once it is free.");
 
-            return await RunUnderLeaseAsync(lease, token => RecordDecisionAsync(lease, stepName, decision, token), cancellationToken);
+            return await RunUnderLeaseAsync(lease, askedAt, (_, token) => RecordDecisionAsync(lease, stepName, decision, token), cancellationToken);
         }
         finally
         {
@@ -217,12 +221,13 @@ public class WorkflowRunner : IWorkflowRunner
                 ?? throw new AgentLedgerException(ErrorCodes.RunNotFound, $"No run exists with the id {runId}.");
             EnsureOutcomeUnknown(run);
 
+            var askedAt = HostMoment.Now(_timeProvider);
             var lease = await _journal.TryClaimRunAsync(runId, LeaseRequest, cancellationToken)
                 ?? throw new AgentLedgerException(
                     ErrorCodes.RunAlreadyActive,
                     $"Run {runId} is held by another caller or host; the settlement can be sent again once it is free.");
 
-            return await RunUnderLeaseAsync(lease, token => RecordSettlementAsync(lease, stepName, settlement, token), cancellationToken);
+            return await RunUnderLeaseAsync(lease, askedAt, (_, token) => RecordSettlementAsync(lease, stepName, settlement, token), cancellationToken);
         }
         finally
         {
@@ -233,7 +238,10 @@ public class WorkflowRunner : IWorkflowRunner
     /// <summary>
     /// Resumes a run that a resumer claimed already.
     /// </summary>
-    internal async Task<WorkflowRun?> ResumeClaimedAsync(RunLease lease, CancellationToken cancellationToken)
+    /// <param name="lease">The lease of the claim.</param>
+    /// <param name="askedAt">The moment before the claim, from which the lease counts; a claim that took longer than the lease executes nothing.</param>
+    /// <param name="cancellationToken">Stops the execution.</param>
+    internal async Task<WorkflowRun?> ResumeClaimedAsync(RunLease lease, HostMoment askedAt, CancellationToken cancellationToken)
     {
         if (!_activeRuns.TryAdd(lease.RunId, 0))
         {
@@ -245,7 +253,7 @@ public class WorkflowRunner : IWorkflowRunner
 
         try
         {
-            return await ResumeUnderLeaseAsync(lease, RunTelemetry.TriggerResumer, cancellationToken);
+            return await ResumeUnderLeaseAsync(lease, askedAt, RunTelemetry.TriggerResumer, cancellationToken);
         }
         finally
         {
@@ -450,14 +458,14 @@ public class WorkflowRunner : IWorkflowRunner
     }
 
     // The trigger says who resumes the run, a caller or the resumer, for the metrics.
-    private Task<WorkflowRun> ResumeUnderLeaseAsync(RunLease lease, string trigger, CancellationToken cancellationToken)
+    private Task<WorkflowRun> ResumeUnderLeaseAsync(RunLease lease, HostMoment askedAt, string trigger, CancellationToken cancellationToken)
     {
-        return RunUnderLeaseAsync(lease, token => ExecuteStoredRunAsync(lease, trigger, token, hostStopping: cancellationToken), cancellationToken);
+        return RunUnderLeaseAsync(lease, askedAt, (keeper, token) => ExecuteStoredRunAsync(lease, keeper, trigger, token, hostStopping: cancellationToken), cancellationToken);
     }
 
     // The work token stops on a host that stops and on a lost lease; the token of the host tells the
     // two apart, so a lost lease is recorded as one on the span of the execution.
-    private async Task<WorkflowRun> ExecuteStoredRunAsync(RunLease lease, string trigger, CancellationToken cancellationToken, CancellationToken hostStopping)
+    private async Task<WorkflowRun> ExecuteStoredRunAsync(RunLease lease, LeaseKeeper keeper, string trigger, CancellationToken cancellationToken, CancellationToken hostStopping)
     {
         // Read again under the lease, because another host may have finished the run between the
         // first read and the claim.
@@ -487,16 +495,16 @@ public class WorkflowRunner : IWorkflowRunner
         {
             try
             {
-                return await ExecuteStoredRunAsync(stored, lease, resumed, activity, cancellationToken);
+                return await ExecuteStoredRunAsync(stored, lease, keeper, resumed, activity, cancellationToken);
             }
-            catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested && !hostStopping.IsCancellationRequested)
+            catch (OperationCanceledException exception) when (keeper.HasEnded() && !hostStopping.IsCancellationRequested)
             {
-                throw LeaseLostException(lease, exception);
+                throw keeper.LeaseLost(exception);
             }
         });
     }
 
-    private async Task<WorkflowRun> ExecuteStoredRunAsync(WorkflowRun stored, RunLease lease, bool resumed, Activity? activity, CancellationToken cancellationToken)
+    private async Task<WorkflowRun> ExecuteStoredRunAsync(WorkflowRun stored, RunLease lease, LeaseKeeper keeper, bool resumed, Activity? activity, CancellationToken cancellationToken)
     {
         var run = stored;
         if (IsExpired(run))
@@ -542,15 +550,7 @@ public class WorkflowRunner : IWorkflowRunner
         var workflowInterface = WorkflowTypes.GetWorkflowInterface(workflow.GetType());
         var resume = s_resumeTypedMethod.MakeGenericMethod(workflowInterface.GetGenericArguments());
 
-        return await (Task<WorkflowRun>)resume.Invoke(this, [workflow, run, recordedSteps, lease.FencingToken, activity, cancellationToken])!;
-    }
-
-    private AgentLedgerException LeaseLostException(RunLease lease, Exception innerException)
-    {
-        return new AgentLedgerException(
-            ErrorCodes.LeaseLost,
-            $"The lease of {Owner} on run {lease.RunId} was lost: another host took it over, or it could not be renewed before it expired. The run goes on under the next host that claims it.",
-            innerException);
+        return await (Task<WorkflowRun>)resume.Invoke(this, [workflow, run, recordedSteps, lease.FencingToken, keeper, activity, cancellationToken])!;
     }
 
     // Records how an execution of a run ended, also when it ended with an exception.
@@ -571,104 +571,36 @@ public class WorkflowRunner : IWorkflowRunner
         }
     }
 
-    // Runs the work on a run while a heartbeat renews the lease, and releases the lease at the end.
-    // A lease that another host took over stops the work, because every write would be refused.
-    private async Task<T> RunUnderLeaseAsync<T>(RunLease lease, Func<CancellationToken, Task<T>> work, CancellationToken cancellationToken)
+    // Runs the work on a run while a keeper renews the lease, and releases the lease at the end. The
+    // work stops when the lease ends: another host may then execute the run.
+    private async Task<T> RunUnderLeaseAsync<T>(RunLease lease, HostMoment askedAt, Func<LeaseKeeper, CancellationToken, Task<T>> work, CancellationToken cancellationToken)
     {
-        using var leaseLost = new CancellationTokenSource();
-        using var heartbeatStop = new CancellationTokenSource();
-        using var workCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, leaseLost.Token);
-        var heartbeat = KeepLeaseAsync(lease, leaseLost, heartbeatStop.Token);
+        var keeper = new LeaseKeeper(lease, askedAt, _journal, _timeProvider, _options, _logger);
+        using var workCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, keeper.Ended);
 
         try
         {
-            return await work(workCancellation.Token);
+            // A store that took longer than the lease to grant it leaves nothing to work with.
+            keeper.ThrowIfEnded();
+
+            return await work(keeper, workCancellation.Token);
         }
         catch (AgentLedgerException exception) when (exception.ErrorCode == ErrorCodes.LeaseLost)
         {
-            // A write under an old fencing token: another host took the run over.
+            // A check by the clock before a new step, or a write under an old fencing token.
             _telemetry.CountLeaseLost();
             throw;
         }
-        catch (OperationCanceledException exception) when (leaseLost.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (keeper.HasEnded() && !cancellationToken.IsCancellationRequested)
         {
             _telemetry.CountLeaseLost();
-            throw LeaseLostException(lease, exception);
+            throw keeper.LeaseLost(exception);
         }
         finally
         {
-            // The heartbeat never replaces the outcome of the work, and the lease is released
-            // whatever the heartbeat did.
-            await CancelQuietlyAsync(heartbeatStop, lease);
-            await heartbeat.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            // The lease is released whatever the keeper did.
+            await keeper.DisposeAsync();
             await ReleaseLeaseAsync(lease);
-        }
-    }
-
-    private async Task KeepLeaseAsync(RunLease lease, CancellationTokenSource leaseLost, CancellationToken stop)
-    {
-        var current = lease;
-
-        // By the clock of this host: the expiry in the lease is a time of the store.
-        var expiresAt = _timeProvider.GetUtcNow() + _options.LeaseDuration;
-
-        try
-        {
-            while (true)
-            {
-                await Task.Delay(_options.HeartbeatInterval, _timeProvider, stop);
-
-                RunLease? renewed;
-                try
-                {
-                    var renewedFrom = _timeProvider.GetUtcNow();
-                    renewed = await _journal.RenewLeaseAsync(current, _options.LeaseDuration, stop);
-                    expiresAt = renewedFrom + _options.LeaseDuration;
-                }
-                catch (Exception exception) when (!stop.IsCancellationRequested)
-                {
-                    // A store that fails for a moment, also with a timeout that reads as a
-                    // cancellation, is tried again at the next heartbeat; the lease counts as lost
-                    // only once it expired without a renewal.
-                    _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be renewed; it expires at {ExpiresAt}.", Owner, lease.RunId, expiresAt);
-                    renewed = _timeProvider.GetUtcNow() < expiresAt ? current : null;
-                }
-
-                if (renewed is null)
-                {
-                    _logger.LogWarning("The lease of {Owner} on run {RunId} was lost; this runner stops executing the run.", Owner, lease.RunId);
-                    await CancelQuietlyAsync(leaseLost, lease);
-                    return;
-                }
-
-                current = renewed;
-            }
-        }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
-        {
-            // The work ended, so the lease needs no more renewals.
-        }
-        catch (Exception exception) when (!stop.IsCancellationRequested)
-        {
-            // A heartbeat that stops renewing would let the lease expire under work that goes on,
-            // so the work stops as if the lease were lost. Once the work ended, nothing is left to
-            // stop.
-            _logger.LogError(exception, "The heartbeat of {Owner} on run {RunId} failed; this runner stops executing the run.", Owner, lease.RunId);
-            await CancelQuietlyAsync(leaseLost, lease);
-        }
-    }
-
-    // The work and the store register callbacks on these tokens, and one that throws must neither
-    // end the heartbeat nor skip the release of the lease.
-    private async Task CancelQuietlyAsync(CancellationTokenSource source, RunLease lease)
-    {
-        try
-        {
-            await source.CancelAsync();
-        }
-        catch (AggregateException exception)
-        {
-            _logger.LogWarning(exception, "A cancellation callback of run {RunId} failed while {Owner} stopped working on it.", lease.RunId, Owner);
         }
     }
 
@@ -681,17 +613,17 @@ public class WorkflowRunner : IWorkflowRunner
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be released; it expires at {ExpiresAt}.", Owner, lease.RunId, lease.ExpiresAt);
+            _logger.LogWarning(exception, "The lease of {Owner} on run {RunId} could not be released; it expires on its own within {LeaseDuration}.", Owner, lease.RunId, _options.LeaseDuration);
         }
     }
 
     // Async, so an input that cannot be read fails the returned task instead of throwing inside the
     // reflection call, which would wrap the exception in a TargetInvocationException.
-    private async Task<WorkflowRun> ResumeTypedAsync<TInput, TOutput>(object workflow, WorkflowRun run, IReadOnlyList<StepRecord> recordedSteps, long fencingToken, Activity? activity, CancellationToken cancellationToken)
+    private async Task<WorkflowRun> ResumeTypedAsync<TInput, TOutput>(object workflow, WorkflowRun run, IReadOnlyList<StepRecord> recordedSteps, long fencingToken, LeaseKeeper keeper, Activity? activity, CancellationToken cancellationToken)
     {
         var input = JournalSerializer.Deserialize<TInput>(run.InputJson, $"the input of run {run.RunId}");
 
-        return await ExecuteAsync((IWorkflow<TInput, TOutput>)workflow, run, input, recordedSteps, fencingToken, activity, cancellationToken);
+        return await ExecuteAsync((IWorkflow<TInput, TOutput>)workflow, run, input, recordedSteps, fencingToken, keeper, activity, cancellationToken);
     }
 
     // Executes the workflow and returns the run as its outcome was stored; the span of the execution
@@ -702,13 +634,14 @@ public class WorkflowRunner : IWorkflowRunner
         TInput input,
         IReadOnlyList<StepRecord> recordedSteps,
         long fencingToken,
+        LeaseKeeper keeper,
         Activity? activity,
         CancellationToken cancellationToken)
     {
         // Every log line of the execution names the run, so the logs of a run that moved between
         // hosts can be put together.
         using var logScope = _logger.BeginScope(new Dictionary<string, object> { ["RunId"] = run.RunId, ["WorkflowName"] = run.WorkflowName });
-        var context = new WorkflowContext(run.RunId, run.WorkflowName, recordedSteps, _journal, _timeProvider, _logger, _telemetry, fencingToken, cancellationToken);
+        var context = new WorkflowContext(run.RunId, run.WorkflowName, recordedSteps, _journal, _timeProvider, _logger, _telemetry, fencingToken, keeper, cancellationToken);
         WorkflowRun finished;
         Exception? failure = null;
 
@@ -723,13 +656,14 @@ public class WorkflowRunner : IWorkflowRunner
             // tell that from a workflow that finished in the same moment, so neither is stored as
             // completed: the next resume replays the steps and stores the outcome then.
             cancellationToken.ThrowIfCancellationRequested();
+            keeper.ThrowIfEnded();
             context.EnsureEveryRecordedStepWasReplayed();
 
             finished = run with { Status = RunStatus.Completed, OutputJson = JournalSerializer.Serialize(output), WaitUntil = null, UpdatedAt = _timeProvider.GetUtcNow() };
         }
-        catch (Exception exception) when (cancellationToken.IsCancellationRequested && exception is not AgentLedgerException)
+        catch (Exception exception) when (exception is not AgentLedgerException && (cancellationToken.IsCancellationRequested || keeper.HasEnded()))
         {
-            // The host is stopping, or another host took over the lease. Nothing is marked failed
+            // The host is stopping, or the lease on the run ended. Nothing is marked failed
             // while it stops, because an error during a shutdown is often caused by the shutdown
             // itself; the run stays running, and the next resume continues after its last recorded
             // step and decides.
@@ -739,7 +673,7 @@ public class WorkflowRunner : IWorkflowRunner
                 throw;
             }
 
-            throw new OperationCanceledException($"The host stopped while run {run.RunId} ran; the run resumes after its last recorded step.", exception, cancellationToken);
+            throw new OperationCanceledException($"The host stopped, or its lease ended, while run {run.RunId} ran; the run resumes after its last recorded step.", exception, cancellationToken);
         }
         catch (Exception exception) when (exception is not AgentLedgerException && context.UnknownOutcome is { } unknownOutcome)
         {

@@ -18,6 +18,11 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     private string? _failingCompletionName;
     private RunStatus? _failingRunStatus;
     private Exception? _renewalFailure;
+    private bool _renewalsHang;
+    private bool _renewalsFail;
+    private string? _appendToFollow;
+    private Action? _afterAppend;
+    private Action? _afterNextCreation;
     private Action? _afterNextClaim;
     private bool _failNextClaim;
 
@@ -62,6 +67,41 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     }
 
     /// <summary>
+    /// Every renewal from now on never answers and ignores its token, as on a connection that hangs.
+    /// </summary>
+    public void HangRenewals()
+    {
+        _renewalsHang = true;
+    }
+
+    /// <summary>
+    /// Every renewal from now on fails, as while the database is down.
+    /// </summary>
+    public void FailRenewals()
+    {
+        _renewalsFail = true;
+    }
+
+    /// <summary>
+    /// Runs the action once the next run is stored, before its caller hears of it, for example to let
+    /// the time pass that the store took to answer.
+    /// </summary>
+    public void AfterNextCreation(Action action)
+    {
+        _afterNextCreation = action;
+    }
+
+    /// <summary>
+    /// Runs the action once the next append of the step with this name is stored, before its caller
+    /// hears of it.
+    /// </summary>
+    public void AfterNextAppendOf(string stepName, Action action)
+    {
+        _appendToFollow = stepName;
+        _afterAppend = action;
+    }
+
+    /// <summary>
     /// Fails the next claim of a resumer before it claims anything.
     /// </summary>
     public void FailNextClaim()
@@ -80,7 +120,7 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
 
     public Task<RunCreation> CreateRunAsync(WorkflowRun run, LeaseRequest? lease = null, CancellationToken cancellationToken = default)
     {
-        return inner.CreateRunAsync(run, lease, cancellationToken);
+        return RunAfterAsync(inner.CreateRunAsync(run, lease, cancellationToken), Interlocked.Exchange(ref _afterNextCreation, null));
     }
 
     public Task<WorkflowRun?> GetRunAsync(Guid runId, CancellationToken cancellationToken = default)
@@ -110,6 +150,12 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
         {
             _failingStepName = null;
             return Task.FromException(LostConnection());
+        }
+
+        if (step.Name == _appendToFollow)
+        {
+            _appendToFollow = null;
+            return RunAfterAsync(inner.AppendStepAsync(step, fencingToken, cancellationToken), _afterAppend);
         }
 
         return inner.AppendStepAsync(step, fencingToken, cancellationToken);
@@ -152,6 +198,16 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
 
     public async Task<RunLease?> RenewLeaseAsync(RunLease lease, TimeSpan duration, CancellationToken cancellationToken = default)
     {
+        if (_renewalsHang)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, CancellationToken.None);
+        }
+
+        if (_renewalsFail)
+        {
+            throw LostConnection();
+        }
+
         if (_renewalFailure is { } failure)
         {
             _renewalFailure = null;
@@ -167,6 +223,20 @@ public sealed class FaultyJournalStore(IJournalStore inner) : IJournalStore
     public Task ReleaseLeaseAsync(RunLease lease, CancellationToken cancellationToken = default)
     {
         return inner.ReleaseLeaseAsync(lease, cancellationToken);
+    }
+
+    private static async Task RunAfterAsync(Task call, Action? action)
+    {
+        await call;
+        action?.Invoke();
+    }
+
+    private static async Task<T> RunAfterAsync<T>(Task<T> call, Action? action)
+    {
+        var result = await call;
+        action?.Invoke();
+
+        return result;
     }
 
     private static IOException LostConnection()
