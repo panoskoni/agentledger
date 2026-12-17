@@ -6,6 +6,7 @@ How to install AgentLedger, write workflows and tools, and run the refund agent 
 - [Installation](#installation)
 - [Runs and resumes](#runs-and-resumes)
 - [The id of a run](#the-id-of-a-run)
+- [Types that survive JSON](#types-that-survive-json)
 - [Changing a type while runs are unfinished](#changing-a-type-while-runs-are-unfinished)
 - [The PostgreSQL store and the resumer](#the-postgresql-store-and-the-resumer)
 - [Options](#options)
@@ -142,6 +143,14 @@ hash[8] = (byte)((hash[8] & 0x3F) | 0x80); // The variant of the standard.
 var runId = new Guid(hash, bigEndian: true);
 ```
 
+## Types that survive JSON
+The input of a run, every step result and every tool output are stored as JSON with System.Text.Json and read back, so their types need public properties with a public setter, `init` or a constructor parameter. Records do this by themselves. What JSON would lose fails with `AGLC0202-01` before anything happens:
+
+- **An input and a settled output** are read back and compared. One that loses a value is refused before anything is stored, and the message names the place, such as `$.OrderId`. Typical causes are a value tuple, a public field, a property with a private setter, a collection without a setter, and a derived type behind a declared type without `[JsonDerivedType]`.
+- **A step and a tool** whose result type has a public field do not run; the run stays running until the type is fixed. A value tuple is such a type: return a record, not `(string OrderId, decimal Amount)`.
+- **The other losses in a step result are not noticed,** because the value exists only after the work. A property with a private setter is empty on the first attempt as on every later one, so a test that reads the result shows it.
+- `[JsonInclude]` on a field or on a property with a private setter stores and reads it, and `[JsonIgnore]` says that the member does not matter. Computed properties need neither.
+
 ## Changing a type while runs are unfinished
 The input of a run, every step result and every tool output are stored as JSON and read back as the type the code has now. A recorded value that does not match its type fails with `AGLC0202-01` instead of resuming with default values: a recorded member that the type does not know, a missing constructor parameter without a default, or a value of another type. The run stays running with the value in its journal, and the resumer tries it again at every look, so it goes on by itself once a host runs code that can read it.
 
@@ -156,8 +165,8 @@ A resume never reads the values of a run that ended, so only unfinished runs mat
 | Anything else, such as a type that is no longer polymorphic | let the unfinished runs end first, or deploy the old type again |
 
 - **During a rolling deployment,** a step that the new code recorded with a new member is refused on a host that still runs the old code; its run goes on when a new host claims it.
-- **A type that JSON cannot read back,** such as an interface, a type that refuses its own values or a parameter with a plain `[JsonIgnore]`, fails with the same code on the first attempt. The step is recorded and does not run again, so a payment is not repeated; fix the type and the run goes on. `StartAsync` and `EnqueueAsync` refuse such an input before they store anything.
-- **Not every change is noticed.** A new property that is neither `required` nor a constructor parameter reads as its default, and so does one that is now `[JsonIgnore]` or lost its public setter. A recorded `null` stays `null`, an enum keeps its number whatever it means now, and JSON never stores the parts of a value tuple. Mark a new property as `required` when a default would be wrong.
+- **A type that JSON cannot read back,** such as an interface, a type that refuses its own values or a parameter with a plain `[JsonIgnore]`, fails with the same code on the first attempt. The step is recorded and does not run again, so a payment is not repeated; fix the type and the run goes on. `StartAsync` and `EnqueueAsync` refuse such an input before they store anything. [Types that survive JSON](#types-that-survive-json) has the types that lose values without an error.
+- **Not every change is noticed.** A new property that is neither `required` nor a constructor parameter reads as its default, and so does one that is now `[JsonIgnore]` or lost its public setter. A recorded `null` stays `null`, and an enum keeps its number whatever it means now. Mark a new property as `required` when a default would be wrong.
 - The responses of models and the approval decisions skip members that a later version of their package added, so a package can be upgraded and rolled back while runs are unfinished.
 
 ## The PostgreSQL store and the resumer
@@ -231,7 +240,7 @@ await runner.DecideAsync(runId, "approve-refund", new ApprovalDecision.Approved 
 
 - The decision is journaled, and the resumer goes on with the run; on every later resume the workflow gets the same decision without waiting again.
 - An approval that gets no decision before its deadline ends the run with `RunStatus.Expired`, and a late decision is refused.
-- A run that stopped with `RunStatus.OutcomeUnknown` waits for a person who looked the call up elsewhere, such as in the dashboard of the payment provider. `SettleOutcomeAsync` records what they found and the run goes on: with `OutcomeSettlement<TOutput>.TookEffect` the step returns the output given, and with `DidNotTakeEffect` it throws `StepFailedException` with the reason, which the workflow may catch. `TOutput` must be the output type of the tool; a `TookEffect` of another type is refused with `AGLC0304-02`, one that cannot be read back from JSON with `AGLC0202-01`, and the outcome stays unknown.
+- A run that stopped with `RunStatus.OutcomeUnknown` waits for a person who looked the call up elsewhere, such as in the dashboard of the payment provider. `SettleOutcomeAsync` records what they found and the run goes on: with `OutcomeSettlement<TOutput>.TookEffect` the step returns the output given, and with `DidNotTakeEffect` it throws `StepFailedException` with the reason, which the workflow may catch. `TOutput` must be the output type of the tool; a `TookEffect` of another type is refused with `AGLC0304-02`, one that cannot be read back from JSON or loses a value in it with `AGLC0202-01`, and the outcome stays unknown.
 
 ## Tools and their safety
 A tool declares how it behaves when its call is repeated. A payment API that does not deduplicate is never retried, but its charges can be looked up, so it is checkable:
