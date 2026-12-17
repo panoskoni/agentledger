@@ -12,4 +12,9 @@
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The handlers and the DTOs are internal; the tests read the responses as the same DTOs. -->
+    <InternalsVisibleTo Include="AgentLedger.Samples.FakePayments.Tests" />
+  </ItemGroup>
+
 </Project>
