@@ -404,7 +404,8 @@ sequenceDiagram
 - **Backend for frontend:** `AgentLedger.Samples.Portal` serves the React app and handles the sign-in with Duende BFF. The access token never reaches the browser; the app sends `X-CSRF: 1` with every call, which a cross-site form or link cannot send, and the session cookie is SameSite Strict.
 - **Two kinds of token:** the calls about a user's refunds carry that user's token; the counts on the landing page carry a client credentials token of the portal itself, so they show before anybody signed in. That call is the only open one: another method or a path below `/api/summary` is a 404.
 - **The refund agent decides who sees what:** a user reads and lists only their own refunds, and the refund of somebody else is a 404. Only approvers decide and settle, never their own refunds, and the decider's name comes from the token.
-- **The app:** React 19, Vite, TypeScript, react-router, MUI and TanStack Query, which polls a run while it runs or waits. `npm run check` in `AgentLedger.Samples.Portal/ClientApp` type-checks, tests, lints and builds it, as CI does.
+- **The app:** React 19, Vite, TypeScript, react-router, MUI and TanStack Query, which polls a run while it runs or waits. `npm run check` in `AgentLedger.Samples.Portal/ClientApp` checks the generated API types, type-checks, tests, lints and builds it, as CI does.
+- **An ended session:** a session lasts one hour. When it ends, the open page stays with what was typed on it, and a banner offers the sign-in in a new tab.
 - **Licence:** Duende BFF is free for development, testing and personal projects. The portal runs on your own machine, in the trial mode of the BFF, which logs that it has no licence key.
 
 ## Local development

@@ -24,6 +24,12 @@ cd agentledger
 dotnet build AgentLedger.slnx
 ```
 
+The build also writes the OpenAPI document of the refund agent, `AgentLedger.Samples.Portal/ClientApp/openapi/refund-agent.json`. When a change of the API changes it, write the types of the React app again and commit both files; CI fails when one of them is out of date:
+
+```powershell
+npm run generateApi --prefix AgentLedger.Samples.Portal/ClientApp
+```
+
 [docs/USAGE.md](docs/USAGE.md#local-development) shows how to run the samples and the portal from source.
 
 ## Projects
