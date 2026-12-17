@@ -998,6 +998,33 @@ public class WorkflowContextTests
         tool.Checks.ShouldHaveSingleItem();
     }
 
+    // The store can take longer to write the started record than the lease lasts. The record passes
+    // the check of the fencing token as long as nobody claimed the run, so only the clock can stop a
+    // payment that the next host may settle at the same moment.
+    [Fact]
+    public async Task CallToolAsync_WhenTheStartedRecordOutlivesTheLease_ShouldNotCallTheTool()
+    {
+        // Arrange
+        var journal = new FaultyJournalStore(_journal);
+
+        // Moves the time without firing a timer, so only the check before the call can stop it.
+        journal.AfterNextAppendOf(FakePaymentTool.ToolName, () => _timeProvider.AdjustTime(s_startTime.AddSeconds(31)));
+        var host = new WorkflowRunner(journal, _catalog, _timeProvider, NullLogger<WorkflowRunner>.Instance);
+        var tool = new FakePaymentTool(ToolPolicy.Checkable);
+        var workflow = CreatePaymentWorkflow(tool);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() => host.StartAsync(workflow, s_payment, TestToken));
+        var afterTheEnd = (await _journal.GetStepsAsync(_lastRunId, TestToken)).ShouldHaveSingleItem();
+        await _sut.ResumeAsync(_lastRunId, TestToken);
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.LeaseLost);
+        afterTheEnd.Status.ShouldBe(StepStatus.Started);
+        tool.Calls.ShouldBeEmpty();
+        tool.Checks.ShouldHaveSingleItem();
+    }
+
     // A tool or a chat client that breaks the rules is a mistake in the code, which a deployment
     // fixes. A workflow that catches everything must not complete the run with a fallback first.
     [Theory]

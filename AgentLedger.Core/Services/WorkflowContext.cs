@@ -548,6 +548,12 @@ internal sealed class WorkflowContext(
         var startedRecord = new StepRecord { RunId = RunId, Sequence = slot.Sequence, Name = slot.Name, Status = StepStatus.Started, StartedAt = startedAt, OutputType = JournalSerializer.TypeName<TOutput>() };
         await JournalWriter.WriteAsync(() => journal.AppendStepAsync(startedRecord, fencingToken, CancellationToken.None), $"the start of step '{slot.Name}' of run {RunId}");
 
+        // The record passes the fencing token also when the lease is over and nobody claimed the run
+        // yet, so the clock is read once more after the write. Outside the try, because the call was
+        // certainly not made here and its outcome is not unknown to this host; the next host finds
+        // the started record and settles it as an interrupted call.
+        keeper.ThrowIfEnded();
+
         using var stepCancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellationToken, cancellationToken);
         TOutput output;
 
