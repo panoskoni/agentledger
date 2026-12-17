@@ -1,8 +1,8 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 // The walkthrough of the portal: Alice files three refunds, Bob approves the big one and settles
-// the one whose payment is unknown, and Alice sees both completed. The demo users sign in at the identity provider with the credentials of the
-// environment, so none are kept in the repository.
+// the one whose payment is unknown, and Alice sees both completed. The demo users sign in at the
+// identity provider with the credentials of the environment, so none are kept in the repository.
 
 interface DemoUser {
   username: string;

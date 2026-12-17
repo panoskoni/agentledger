@@ -35,9 +35,8 @@ const queryKeys = {
 
 /**
  * Polls a run while it runs or waits, and slowly while its payment is unknown; a finished run does
- * not change any more. A failed poll
- * stops the polling, since the data of the last success would keep it going for ever; a refetch
- * that succeeds again starts it anew.
+ * not change any more. A failed poll stops the polling, since the data of the last success would
+ * keep it going for ever; a refetch that succeeds again starts it anew.
  */
 function refetchWhileActive(query: Query<RefundRun>): number | false {
   if (query.state.status === 'error') {
