@@ -1,7 +1,11 @@
 # Changelog
 
 ## vNext
-- Backs the security of the portal and the refund agent with tests, generates the API types of its app, keeps forms when a session ends, and checks the health of the sample hosts. ([#21](https://github.com/panoskoni/agentledger/issues/21))
+- Lets approvers settle unknown payments in the portal, backs the security of the portal and the refund agent with tests, generates the API types of its app, keeps forms when a session ends, and checks the health of the sample hosts. ([#21](https://github.com/panoskoni/agentledger/issues/21))
+  - The approvals page lists the refunds whose payment is unknown, with the idempotency key to look up at the payment provider, and settles them with the charge that was found or the reason there is none. `GET /refunds/settlements` gives the list to approvers, without their own refunds and without the window of 200 requests that the approvals have.
+  - Breaking for callers of the sample: a settlement with `tookEffect: false` needs a `reason`, and the agent asks the payment API before it accepts one. It answers 409 with the `chargeId` when a charge exists and 502 when the API does not answer; before, the run ended as failed although money moved.
+  - The demo has `order-1004`, whose payment stays unknown: `FakePayments:UnansweredOrders` charges an order without an answer in time, and `FakePayments:LookupOutage` refuses its lookups for 60 seconds.
+  - The page of a refund asks every 30 seconds while its payment is unknown; it stopped asking before.
   - Breaking for callers of the sample: the refund agent accepts only tokens of the clients in `Authentication:AllowedClients`, by default `interactive.confidential`. The token of another client gets a 403, and the agent does not start without a client in the list.
   - Breaking for the configuration of the sample: `Refunds:Approvers` takes users only. The agent does not start when an entry is blank or names a machine (`client:`), and refuses a machine at run time whatever the list says. A token whose subject is its client id counts as that of a machine.
   - The portal forwards `/api/summary`, its only API route without a sign-in, for GET on the exact path only; another method or a path below it is a 404.
