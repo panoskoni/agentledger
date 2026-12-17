@@ -486,13 +486,13 @@ public class WorkflowRunner : IWorkflowRunner
     }
 
     // Gives the run together with its input as a resume reads it, so the first execution sees the same
-    // values as every later one. An input that cannot be read back is refused before anything is
-    // stored: its run could start, but never resume.
+    // values as every later one. An input that cannot be read back, or that loses a value in JSON, is
+    // refused before anything is stored: its run could never resume, or would work with defaults.
     private (WorkflowRun Run, TInput StoredInput) CreateRun<TInput, TOutput>(IWorkflow<TInput, TOutput> workflow, TInput input, Guid runId)
     {
         var now = _timeProvider.GetUtcNow();
         var inputJson = JournalSerializer.Serialize(input);
-        var storedInput = JournalSerializer.Deserialize<TInput>(inputJson, $"the input of a new run of workflow '{workflow.Name}'");
+        var storedInput = JournalSerializer.ReadBack(input, inputJson, $"the input of a new run of workflow '{workflow.Name}'");
 
         var run = new WorkflowRun
         {
@@ -630,12 +630,12 @@ public class WorkflowRunner : IWorkflowRunner
         return running;
     }
 
-    // An output that cannot be read back is refused before anything is written, because it would stop
-    // every resume and the step could not be settled again.
+    // An output that cannot be read back, or that loses a value in JSON, is refused before anything is
+    // written, because the step could not be settled again.
     private static string SerializeSettledOutput<TOutput>(TOutput output, Guid runId, string stepName)
     {
         var json = JournalSerializer.Serialize(output);
-        _ = JournalSerializer.Deserialize<TOutput>(json, $"the settled output of step '{stepName}' of run {runId}");
+        _ = JournalSerializer.ReadBack(output, json, $"the settled output of step '{stepName}' of run {runId}");
 
         return json;
     }

@@ -1,0 +1,132 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+
+namespace AgentLedger.Core.Helpers;
+
+/// <summary>
+/// Finds what a value loses on its way through JSON without an error: the parts of a value tuple and
+/// public fields, which are never written, and members that are written and not read back, such as a
+/// property with a private setter or a collection without one.
+/// </summary>
+internal static class LostValues
+{
+    // Stands in a path for the members of a derived type that the declared type does not know.
+    private const string MembersOfADerivedType = "*";
+
+    private static readonly JsonSerializerOptions s_everyMember = CreateOptionsWithEveryMember();
+
+    /// <summary>
+    /// The path of the first value that was lost or changed between the value a caller gave and the
+    /// one that was read back from its JSON, or <c>null</c> when nothing was.
+    /// </summary>
+    /// <remarks>
+    /// - The values are compared and not the types, so a type with a computed property or with a field
+    ///   that holds nothing is no loss. A member with a plain <c>[JsonIgnore]</c> is left out: its type
+    ///   says that it does not matter.
+    /// - The given value is written once more after the one that was read back. A member that the given
+    ///   value itself writes differently now, such as an age that is computed from the clock, says
+    ///   nothing about a loss and is passed over.
+    /// </remarks>
+    /// <param name="given">The value of the caller.</param>
+    /// <param name="json">What the journal stores for it.</param>
+    /// <param name="readBack">The value as it was read from <paramref name="json"/>.</param>
+    public static string? Find<T>(T given, string json, T readBack)
+    {
+        using var stored = JsonDocument.Parse(json);
+        using var after = JsonSerializer.SerializeToDocument(readBack, s_everyMember);
+        using var before = JsonSerializer.SerializeToDocument(given, s_everyMember);
+
+        return Find(stored.RootElement, after.RootElement, before.RootElement, "$");
+    }
+
+    // What the journal stores is what the value has to read back as. A field is not stored, so for a
+    // field the given value says it.
+    private static string? Find(JsonElement? stored, JsonElement? after, JsonElement? before, string path)
+    {
+        if (after is { ValueKind: JsonValueKind.Object } objectAfter
+            && before is { ValueKind: JsonValueKind.Object } objectBefore
+            && stored is null or { ValueKind: JsonValueKind.Object })
+        {
+            var names = new[] { stored, objectAfter, objectBefore }
+                .SelectMany(element => element?.EnumerateObject() ?? default)
+                .Select(member => member.Name)
+                .Distinct(StringComparer.Ordinal);
+
+            return names
+                .Select(name => Find(Member(stored, name), Member(objectAfter, name), Member(objectBefore, name), $"{path}.{name}"))
+                .FirstOrDefault(lost => lost is not null);
+        }
+
+        if (after is { ValueKind: JsonValueKind.Array } arrayAfter
+            && before is { ValueKind: JsonValueKind.Array } arrayBefore
+            && arrayAfter.GetArrayLength() == arrayBefore.GetArrayLength()
+            && (stored is null || (stored is { ValueKind: JsonValueKind.Array } arrayStored && arrayStored.GetArrayLength() == arrayAfter.GetArrayLength())))
+        {
+            return Enumerable.Range(0, arrayAfter.GetArrayLength())
+                .Select(index => Find(stored?[index], arrayAfter[index], arrayBefore[index], $"{path}[{index}]"))
+                .FirstOrDefault(lost => lost is not null);
+        }
+
+        var expected = stored ?? before;
+
+        return !AreSame(after, expected) && AreSame(before, expected) ? path : null;
+    }
+
+    private static JsonElement? Member(JsonElement? element, string name)
+    {
+        return element is { } value && value.TryGetProperty(name, out var member) ? member : null;
+    }
+
+    private static bool AreSame(JsonElement? first, JsonElement? second)
+    {
+        return first is { } one && second is { } other ? JsonElement.DeepEquals(one, other) : first is null && second is null;
+    }
+
+    private static JsonSerializerOptions CreateOptionsWithEveryMember()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.General)
+        {
+            IncludeFields = true,
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { ShowWhatIsLost } }
+        };
+        options.MakeReadOnly();
+
+        return options;
+    }
+
+    private static void ShowWhatIsLost(JsonTypeInfo typeInfo)
+    {
+        if (typeInfo.Kind is not JsonTypeInfoKind.Object)
+        {
+            return;
+        }
+
+        // Written for other readers of the JSON and never read back, because its type says so.
+        foreach (var property in typeInfo.Properties.Where(property => JournalFormat.IgnoreConditionOf(typeInfo, property) is JsonIgnoreCondition.WhenReading).ToList())
+        {
+            typeInfo.Properties.Remove(property);
+        }
+
+        // JSON writes a value by the type it is declared as, unless that type names its derived types.
+        if (typeInfo.Type is { IsSealed: false, IsValueType: false })
+        {
+            var members = typeInfo.CreateJsonPropertyInfo(typeof(string[]), MembersOfADerivedType);
+            members.Get = value => MembersBeyond(typeInfo, value.GetType());
+            members.ShouldSerialize = (_, beyond) => beyond is not null;
+            typeInfo.Properties.Add(members);
+        }
+    }
+
+    private static string[]? MembersBeyond(JsonTypeInfo declared, Type actual)
+    {
+        if (actual == declared.Type)
+        {
+            return null;
+        }
+
+        string[] members = [.. s_everyMember.GetTypeInfo(actual).Properties.Where(property => property.Get is not null).Select(property => property.Name).Except(declared.Properties.Select(property => property.Name))];
+
+        return members.Length > 0 ? members : null;
+    }
+}

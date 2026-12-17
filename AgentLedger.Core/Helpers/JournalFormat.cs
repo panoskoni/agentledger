@@ -100,7 +100,7 @@ internal sealed class JournalFormat
 
     // The attribute of the property decides, and without one that of the type that is written; the
     // serializer does not look at the base classes of the type.
-    private static JsonIgnoreCondition? IgnoreConditionOf(JsonTypeInfo typeInfo, JsonPropertyInfo property)
+    internal static JsonIgnoreCondition? IgnoreConditionOf(JsonTypeInfo typeInfo, JsonPropertyInfo property)
     {
         var ofTheProperty = property.AttributeProvider?.GetCustomAttributes(typeof(JsonIgnoreAttribute), inherit: true).OfType<JsonIgnoreAttribute>().FirstOrDefault();
 

@@ -1173,6 +1173,42 @@ public class WorkflowRunnerTests
         journal.ReceivedCalls().ShouldBeEmpty();
     }
 
+    // These inputs read back without an error, but empty: a refund of 45.50 for an order would run as a
+    // refund of 0 for nobody and complete. Nothing has happened yet, so the caller gets the mistake.
+    [Theory]
+    [InlineData("tuple")]
+    [InlineData("field")]
+    [InlineData("private setter")]
+    [InlineData("collection without a setter")]
+    public async Task StartAsync_GivenAnInputThatLosesValuesInJson_ShouldStoreNothing(string input)
+    {
+        // Act & Assert
+        await (input switch
+        {
+            "tuple" => ShouldStoreNothingAsync(("payment-1", 45.5m)),
+            "field" => ShouldStoreNothingAsync(new ReceiptWithAField { PaymentId = "payment-1" }),
+            "private setter" => ShouldStoreNothingAsync(ReceiptWithAPrivateSetter.Create("payment-1")),
+            _ => ShouldStoreNothingAsync(new ReceiptWithoutASetterForItsLines { Lines = { "shirt" } })
+        });
+    }
+
+    // A computed property is recorded and not read back, and one that follows the clock even differs at
+    // every read. Neither is a loss, so such an input starts as before.
+    [Fact]
+    public async Task StartAsync_GivenAnInputWithComputedProperties_ShouldExecuteTheRun()
+    {
+        // Arrange
+        var workflow = new DelegateWorkflow<TimedOrder, string>("timed-order", (_, input, _) => Task.FromResult(input.OrderId));
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+
+        // Act
+        var runId = await sut.StartAsync(workflow, new TimedOrder("order-1", s_startTime), TestToken);
+
+        // Assert
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().OutputJson.ShouldBe("\"order-1\"");
+    }
+
     // The workflow must see the same input on its first execution as on a resume, or it could take
     // another branch after a crash.
     [Fact]
@@ -2221,6 +2257,29 @@ public class WorkflowRunnerTests
         (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().Status.ShouldBe(StepStatus.OutcomeUnknown);
     }
 
+    // A settled output that reads back empty would go on as a payment without an id, and the step could
+    // not be settled again.
+    [Fact]
+    public async Task SettleOutcomeAsync_GivenAnOutputThatLosesValuesInJson_ShouldRefuseItAndKeepTheOutcomeUnknown()
+    {
+        // Arrange
+        var tool = new DelegateTool<PaymentRequest, ReceiptWithAPrivateSetter>("charge-card", ToolPolicy.NeverRetried, (_, _, _) => throw new TimeoutException("The payment API did not answer in time."));
+        var workflow = new DelegateWorkflow<PaymentRequest, string?>("paying-with-loss", async (context, input, token) => (await context.CallToolAsync(tool, input, token)).PaymentId);
+        _catalog.Add(workflow);
+        var sut = CreateRunner();
+        var runId = await sut.StartAsync(workflow, new PaymentRequest("order-1", 25.00m), TestToken);
+
+        // Act
+        var exception = await Should.ThrowAsync<AgentLedgerException>(() =>
+            sut.SettleOutcomeAsync(runId, "charge-card", new OutcomeSettlement<ReceiptWithAPrivateSetter>.TookEffect { SettledBy = "alice@example.com", Output = ReceiptWithAPrivateSetter.Create("payment-1") }, TestToken));
+
+        // Assert
+        exception.ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        exception.Message.ShouldContain("$.PaymentId");
+        (await _journal.GetRunAsync(runId, TestToken)).ShouldNotBeNull().Status.ShouldBe(RunStatus.OutcomeUnknown);
+        (await _journal.GetStepsAsync(runId, TestToken)).ShouldHaveSingleItem().Status.ShouldBe(StepStatus.OutcomeUnknown);
+    }
+
     // A store that fails at either write of a settlement must not strand the run: its outcome is
     // unknown again, at once or after the next resume, and the settlement can be sent again.
     [Theory]
@@ -2277,6 +2336,31 @@ public class WorkflowRunnerTests
     }
 
     private sealed record Receipt(string PaymentId) : IReceipt;
+
+    private sealed class ReceiptWithAField
+    {
+        public string? PaymentId;
+    }
+
+    private sealed class ReceiptWithAPrivateSetter
+    {
+        public string? PaymentId { get; private set; }
+
+        public static ReceiptWithAPrivateSetter Create(string paymentId)
+        {
+            return new ReceiptWithAPrivateSetter { PaymentId = paymentId };
+        }
+    }
+
+    private sealed class ReceiptWithoutASetterForItsLines
+    {
+        public List<string> Lines { get; } = [];
+    }
+
+    private sealed record TimedOrder(string OrderId, DateTimeOffset OrderedAt)
+    {
+        public TimeSpan Age => TimeProvider.System.GetUtcNow() - OrderedAt;
+    }
 
     /// <summary>
     /// Which of the two writes of a decision or a settlement the store fails.
@@ -2389,6 +2473,31 @@ public class WorkflowRunnerTests
         _catalog.Add(workflow);
 
         return ((workflow, entered.Task), release, () => Volatile.Read(ref executions));
+    }
+
+    // Tries every way to start a run with the input: each must refuse it before the store is asked.
+    private async Task ShouldStoreNothingAsync<TInput>(TInput input)
+    {
+        var executions = 0;
+        var workflow = new DelegateWorkflow<TInput, int>("with-loss", (_, _, _) => Task.FromResult(++executions));
+        _catalog.Add(workflow);
+        var journal = Substitute.For<IJournalStore>();
+        var sut = CreateRunner(journal);
+        Func<Task>[] starts =
+        [
+            () => sut.StartAsync(workflow, input, TestToken),
+            () => sut.StartAsync(workflow, input, s_chosenRunId, TestToken),
+            () => sut.EnqueueAsync(workflow, input, TestToken),
+            () => sut.EnqueueAsync(workflow, input, s_chosenRunId, TestToken)
+        ];
+
+        foreach (var start in starts)
+        {
+            (await Should.ThrowAsync<AgentLedgerException>(start)).ErrorCode.ShouldBe(ErrorCodes.StepResultUnreadable);
+        }
+
+        executions.ShouldBe(0);
+        journal.ReceivedCalls().ShouldBeEmpty();
     }
 
     private WorkflowRunner CreateRunner(IJournalStore? journal = null)

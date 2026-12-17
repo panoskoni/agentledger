@@ -90,6 +90,44 @@ internal static class JournalSerializer
         }
     }
 
+    /// <summary>
+    /// Reads a value back from its JSON before it is stored, and refuses one that loses a part of
+    /// itself on the way, also when the read itself succeeds. Such a value is <c>AGLC0202-01</c> too.
+    /// </summary>
+    /// <remarks>
+    /// For a value that a caller gives, which can be refused while nothing has happened yet. It writes
+    /// the value more than once, so it is not for the result of a step: one that is created while it is
+    /// enumerated would do its work again.
+    /// </remarks>
+    /// <param name="value">The value as the caller gave it.</param>
+    /// <param name="json">The JSON of the value, from <see cref="Serialize"/>.</param>
+    /// <param name="description">What the value is, for the error message.</param>
+    public static T ReadBack<T>(T value, string json, string description)
+    {
+        var readBack = Deserialize<T>(json, description);
+        string? lost;
+
+        try
+        {
+            lost = LostValues.Find(value, json, readBack);
+        }
+        catch (Exception exception)
+        {
+            // The value that was read back cannot be written again, for example because a computed
+            // property needs a member that is gone, or a field holds what JSON cannot write.
+            throw new AgentLedgerException(
+                ErrorCodes.StepResultUnreadable,
+                $"The JSON of {description} does not hold everything that {typeof(T).Name} needs. The inner exception names the cause; mark a member that does not matter with [JsonIgnore].",
+                exception);
+        }
+
+        return lost is null
+            ? readBack
+            : throw new AgentLedgerException(
+                ErrorCodes.StepResultUnreadable,
+                $"The JSON of {description} loses a value of {typeof(T).Name} at {lost}: it is not written, or it is not read back as it was. JSON leaves out the parts of a value tuple, public fields and the members of a derived type, and does not set a property without a public setter or constructor parameter. Change the type, or mark a member that does not matter with [JsonIgnore].");
+    }
+
     private static void EnsureMember(string json, string member)
     {
         using var document = JsonDocument.Parse(json);
